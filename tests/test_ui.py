@@ -1554,7 +1554,7 @@ def test_the_tokens_keep_the_default_look():
         "--bg": "#101113",
         "--accent": "#22d3ee",
         "--accent-hover": "#67e8f9",
-        "--accent-2": "#a78bfa",
+        "--accent-2": "#fb923c",
         "--on-accent": "#101113",
         "--shadow": "#000000",
     }
