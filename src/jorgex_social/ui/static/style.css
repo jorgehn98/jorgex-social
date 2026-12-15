@@ -34,7 +34,7 @@
   --fg-muted: #9ca3af;
   --accent: #22d3ee;
   --accent-hover: #67e8f9;
-  --accent-2: #a78bfa;
+  --accent-2: #fb923c;
   --on-accent: #101113;
   --danger: #f87171;
   --warning: #fbbf24;
@@ -547,7 +547,9 @@ ul.variants {
   --tone: var(--danger);
 }
 
-/* Particle field: static, faint, only on sign-in and the home header. */
+/* Particle field: static, faint, only on sign-in and the home header. The groups go from left
+   to right; the middle passes through the text colour, because cyan and orange mixed directly
+   meet in a dull grey. */
 
 .particles {
   position: absolute;
@@ -561,13 +563,13 @@ ul.variants {
   fill: var(--accent);
 }
 .particles .p1 {
-  fill: color-mix(in oklab, var(--accent) 75%, var(--accent-2));
+  fill: color-mix(in oklab, var(--accent) 50%, var(--fg-1));
 }
 .particles .p2 {
-  fill: color-mix(in oklab, var(--accent) 50%, var(--accent-2));
+  fill: var(--fg-1);
 }
 .particles .p3 {
-  fill: color-mix(in oklab, var(--accent) 25%, var(--accent-2));
+  fill: color-mix(in oklab, var(--fg-1) 50%, var(--accent-2));
 }
 .particles .p4 {
   fill: var(--accent-2);

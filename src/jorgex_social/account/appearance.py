@@ -57,7 +57,7 @@ LIGHT_THEME = """\
   --fg-muted: #475569;
   --accent: #0e7490;
   --accent-hover: #155e75;
-  --accent-2: #6d28d9;
+  --accent-2: #c2410c;
   --on-accent: #ffffff;
   --danger: #b91c1c;
   --warning: #92400e;
