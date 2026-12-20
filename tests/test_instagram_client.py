@@ -111,6 +111,14 @@ def test_get_params_go_in_the_query_and_post_params_in_the_body():
             {"media_type": "CAROUSEL", "children": "1,2", "caption": "c"},
         ),
         (ContainerRequest(ContainerKind.IMAGE, url="i"), {"image_url": "i"}),
+        (
+            ContainerRequest(ContainerKind.IMAGE, url="i", ai_generated=True),
+            {"image_url": "i", "is_ai_generated": "true"},
+        ),
+        (
+            ContainerRequest(ContainerKind.CAROUSEL, children=("1", "2"), ai_generated=True),
+            {"media_type": "CAROUSEL", "children": "1,2", "is_ai_generated": "true"},
+        ),
     ],
 )
 def test_container_params(request_, params):

@@ -216,6 +216,21 @@ def test_catalog_allows_trial_only_on_reels():
     assert reel_.errors == []
 
 
+def test_catalog_refuses_the_ai_label_on_stories_only():
+    def check(post_type, items, caption=VALID_CAPTION):
+        return catalog.validate(post_type, caption, items, None, None, ai_generated=True)
+
+    story = check(catalog.PostType.STORY, [media()], caption="")
+    others = [
+        check(catalog.PostType.IMAGE, [media()]),
+        check(catalog.PostType.REEL, [media("mp4")]),
+        check(catalog.PostType.CAROUSEL, [media(), media()]),
+    ]
+
+    assert [e.code for e in story.errors] == ["ai_generated_not_allowed"]
+    assert [o.errors for o in others] == [[], [], []]
+
+
 def test_content_hash_without_trial_is_the_one_stored_before_trial_reels():
     # Computed by the code before trial reels existed: a change here breaks the expected_hash of
     # every stored post.
@@ -266,6 +281,20 @@ def test_trial_is_part_of_the_hash_and_can_be_cleared(client, headers):
     # Without a trial the hash is the one it had before trial reels existed.
     assert cleared.json()["trial"] is None
     assert cleared.json()["content_hash"] == post["content_hash"]
+
+
+def test_ai_label_is_part_of_the_hash_and_can_be_removed(client, headers):
+    post = reel(client, headers)
+    labelled = client.patch(f"/v1/posts/{post['id']}", json={"ai_generated": True}, headers=headers)
+    removed = client.patch(f"/v1/posts/{post['id']}", json={"ai_generated": False}, headers=headers)
+    null = client.patch(f"/v1/posts/{post['id']}", json={"ai_generated": None}, headers=headers)
+
+    assert post["ai_generated"] is False
+    assert labelled.json()["ai_generated"] is True
+    assert labelled.json()["content_hash"] != post["content_hash"]
+    # Without the label the hash is the one it had before the label existed.
+    assert removed.json()["content_hash"] == post["content_hash"]
+    assert null.status_code == 422
 
 
 def test_unknown_trial_mode_is_rejected(client, headers):

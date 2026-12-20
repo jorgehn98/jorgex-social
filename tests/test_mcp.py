@@ -132,6 +132,21 @@ async def test_tools_follow_the_token_permissions(app, transport, grants, expect
     assert await tool_names(server_for(app, transport, **grants)) == expected | {"get_token"}
 
 
+async def test_update_post_can_remove_the_ai_label(app, transport, tmp_path):
+    photo = tmp_path / "photo.jpg"
+    photo.write_bytes(JPEG)
+    async with Client(server_for(app, transport, posts="write")) as client:
+        _, media = await call(client, "upload_media", path=str(photo))
+        _, post = await call(
+            client, "create_post", type="image", items=[media["id"]], caption="x", ai_generated=True
+        )
+        # false is a value to send, not a field left out.
+        _, edited = await call(client, "update_post", post_id=post["id"], ai_generated=False)
+
+    assert (post["ai_generated"], edited["ai_generated"]) == (True, False)
+    assert json.loads(transport.calls[-1][3]) == {"ai_generated": False}
+
+
 async def test_delete_post_asks_for_confirmation_but_stays_off_instagram(app, transport):
     async with Client(server_for(app, transport, posts="write")) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}

@@ -143,6 +143,7 @@ class _Plan:
     cover_url: str | None
     thumb_offset_ms: int | None
     trial: TrialMode | None
+    ai_generated: bool
 
 
 @dataclass(frozen=True)
@@ -266,6 +267,7 @@ class PublishTask:
                 cover_url=url(post.cover_media_id) if post.cover_media_id else None,
                 thumb_offset_ms=post.thumb_offset_ms,
                 trial=TrialMode(post.trial) if post.trial else None,
+                ai_generated=post.ai_generated,
             )
 
     def _published_since(self, session: Session, account_id: str, since: datetime) -> int:
@@ -353,7 +355,10 @@ class PublishTask:
                     self._wait(child)
                     children.append(child)
                 request = ContainerRequest(
-                    ContainerKind.CAROUSEL, caption=caption, children=tuple(children)
+                    ContainerKind.CAROUSEL,
+                    caption=caption,
+                    children=tuple(children),
+                    ai_generated=plan.ai_generated,
                 )
             case PostType.REEL:
                 request = ContainerRequest(
@@ -363,12 +368,15 @@ class PublishTask:
                     cover_url=plan.cover_url,
                     thumb_offset_ms=plan.thumb_offset_ms,
                     graduation=GRADUATION[plan.trial] if plan.trial else None,
+                    ai_generated=plan.ai_generated,
                 )
             case PostType.STORY:
                 # Stories take no caption; the catalog warned when one was set.
                 request = ContainerRequest(ContainerKind.STORIES, url=url, is_video=is_video)
             case PostType.IMAGE:
-                request = ContainerRequest(ContainerKind.IMAGE, url=url, caption=caption)
+                request = ContainerRequest(
+                    ContainerKind.IMAGE, url=url, caption=caption, ai_generated=plan.ai_generated
+                )
         container = self.instagram.create_container(request)
         self._wait(container)
         return container

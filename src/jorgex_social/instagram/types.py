@@ -39,6 +39,9 @@ class ContainerRequest:
     thumb_offset_ms: int | None = None
     # reels only: makes it a trial reel; MANUAL or SS_PERFORMANCE (trial_params.graduation_strategy)
     graduation: str | None = None
+    # is_ai_generated: Instagram's "AI info" label. On a carousel only the parent takes it; Meta
+    # refuses it on a carousel item.
+    ai_generated: bool = False
     is_carousel_item: bool = False
     children: tuple[str, ...] = field(default_factory=tuple)
 
@@ -72,6 +75,8 @@ class ContainerRequest:
                 }
         if self.is_carousel_item:
             params["is_carousel_item"] = "true"
+        if self.ai_generated:
+            params["is_ai_generated"] = "true"
         return {k: v for k, v in params.items() if v is not None}
 
 

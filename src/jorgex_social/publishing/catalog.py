@@ -23,6 +23,7 @@ CATALOG = {
         "items": {"min": 1, "max": 1, "types": ["jpeg"], "max_bytes": {"image": MAX_IMAGE_BYTES}},
         "caption": "required",
         "cover": False,
+        "ai_generated": True,
     },
     PostType.REEL: {
         "items": {
@@ -35,6 +36,7 @@ CATALOG = {
         "cover": {"types": ["jpeg"], "max_bytes": MAX_IMAGE_BYTES},
         "thumb_offset_ms": {"min": 0},
         "trial": [mode.value for mode in TrialMode],
+        "ai_generated": True,
     },
     PostType.CAROUSEL: {
         "items": {
@@ -45,6 +47,7 @@ CATALOG = {
         },
         "caption": "required",
         "cover": False,
+        "ai_generated": True,
     },
     PostType.STORY: {
         "items": {
@@ -55,6 +58,8 @@ CATALOG = {
         },
         "caption": "ignored",
         "cover": False,
+        # Meta does not document the AI label on stories; allowed once one is tried for real.
+        "ai_generated": False,
     },
 }
 CAPTION_LIMITS = {"max_chars": MAX_CAPTION_CHARS, "max_hashtags": MAX_HASHTAGS}
@@ -89,6 +94,7 @@ def validate(
     cover: Media | None,
     thumb_offset_ms: int | None,
     trial: TrialMode | None = None,
+    ai_generated: bool = False,
 ) -> Check:
     """Errors block scheduling; warnings do not. Video duration and aspect ratio are not checked:
     that would need ffprobe, a new dependency."""
@@ -147,6 +153,11 @@ def validate(
     if trial is not None and post_type != PostType.REEL:
         errors.append(Issue("trial_not_allowed", "Only reels can be trial reels."))
 
+    if ai_generated and not CATALOG[post_type]["ai_generated"]:
+        errors.append(
+            Issue("ai_generated_not_allowed", f"A {post_type} cannot carry the AI label.")
+        )
+
     if post_type == PostType.STORY:
         if caption.strip():
             warnings.append(
@@ -171,6 +182,7 @@ def content_hash(
     cover: Media | None,
     thumb_offset_ms: int | None,
     trial: TrialMode | None = None,
+    ai_generated: bool = False,
 ) -> str:
     """Fingerprint of what would go live; schedule and publish-now refuse if it changed."""
     material = {
@@ -183,5 +195,8 @@ def content_hash(
     # Only when set, so the hashes of posts stored before trial reels existed do not change.
     if trial is not None:
         material["trial"] = trial.value
+    # Likewise only when set, for the posts stored before the AI label existed.
+    if ai_generated:
+        material["ai_generated"] = True
     raw = json.dumps(material, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode()).hexdigest()

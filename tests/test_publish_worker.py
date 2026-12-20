@@ -201,6 +201,33 @@ def test_reel_cover_is_sent_with_its_own_url(api, task, sessions, requests):
     assert request.thumb_offset_ms == 1500
 
 
+@pytest.mark.parametrize("type_", ["image", "reel"])
+def test_ai_label_is_sent_with_the_post(api, task, sessions, requests, type_):
+    post_id = api.post(type_, ai_generated=True)
+    api.publish_now(post_id)
+
+    task(sessions)
+
+    [request] = requests
+    assert request.ai_generated is True
+    assert api.get(post_id)["status"] == "published"
+
+
+def test_ai_label_goes_on_the_carousel_parent_only(api, task, sessions, requests):
+    post_id = api.post("carousel", "Two slides", [api.upload(), api.upload()], ai_generated=True)
+    api.publish_now(post_id)
+
+    task(sessions)
+
+    # Meta refuses is_ai_generated on a carousel item.
+    assert [(r.kind, r.ai_generated) for r in requests] == [
+        (ContainerKind.IMAGE, False),
+        (ContainerKind.IMAGE, False),
+        (ContainerKind.CAROUSEL, True),
+    ]
+    assert api.get(post_id)["status"] == "published"
+
+
 @pytest.mark.parametrize(
     ("trial", "graduation"), [("manual", "MANUAL"), ("auto", "SS_PERFORMANCE")]
 )
