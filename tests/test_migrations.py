@@ -143,6 +143,64 @@ def test_downgrading_trial_returns_scheduled_trial_reels_to_draft(settings):
     assert rows == [("draft", "draft", "s"), ("plain", "scheduled", "s"), ("trial", "draft", None)]
 
 
+def test_downgrading_the_ai_label_returns_scheduled_labelled_posts_to_draft(settings):
+    config = alembic_config(settings)
+    command.upgrade(config, "head")
+    with sqlite3.connect(settings.database_path) as db:
+        db.execute(
+            "INSERT INTO connections (id, network, external_account_id, username, status)"
+            " VALUES ('c', 'instagram', '1784', 'account', 'ok')"
+        )
+        for post_id, status, ai_generated in [
+            ("labelled", "scheduled", 1),
+            ("plain", "scheduled", 0),
+            ("draft", "draft", 1),
+        ]:
+            db.execute(
+                "INSERT INTO posts (id, account_id, type, status, caption, scheduled_for,"
+                " ai_generated, content_hash, created_at, updated_at)"
+                " VALUES (?, 'c', 'image', ?, 'c', 's', ?, 'h', 't', 't')",
+                (post_id, status, ai_generated),
+            )
+
+    command.downgrade(config, "0017")
+
+    with sqlite3.connect(settings.database_path) as db:
+        rows = db.execute("SELECT id, status, scheduled_for FROM posts ORDER BY id").fetchall()
+        columns = [c[1] for c in db.execute("PRAGMA table_info(posts)")]
+    assert rows == [
+        ("draft", "draft", "s"),
+        ("labelled", "draft", None),
+        ("plain", "scheduled", "s"),
+    ]
+    assert "ai_generated" not in columns
+
+
+@pytest.mark.parametrize("status", ["publishing", "outcome_unknown"])
+def test_downgrading_the_ai_label_stops_while_a_labelled_post_is_unresolved(settings, status):
+    config = alembic_config(settings)
+    command.upgrade(config, "head")
+    with sqlite3.connect(settings.database_path) as db:
+        db.execute(
+            "INSERT INTO connections (id, network, external_account_id, username, status)"
+            " VALUES ('c', 'instagram', '1784', 'account', 'ok')"
+        )
+        db.execute(
+            "INSERT INTO posts (id, account_id, type, status, caption, ai_generated,"
+            " content_hash, created_at, updated_at)"
+            " VALUES ('p', 'c', 'image', ?, 'c', 1, 'h', 't', 't')",
+            (status,),
+        )
+
+    # The worker could publish it again, and without the column it would lose its label.
+    with pytest.raises(RuntimeError, match="1 post"):
+        command.downgrade(config, "0017")
+
+    with sqlite3.connect(settings.database_path) as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [("0018",)]
+        assert db.execute("SELECT status, ai_generated FROM posts").fetchall() == [(status, 1)]
+
+
 # The account as the key of the domain (0016)
 
 REAL = "connection-real"

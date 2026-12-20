@@ -189,6 +189,8 @@ class PostIn(BaseModel):
     thumb_offset_ms: int | None = None
     # Reels only: shown to non-followers first (see TrialMode).
     trial: TrialMode | None = None
+    # Instagram's "AI info" label, for media made or edited with AI; not on stories.
+    ai_generated: bool = False
     source_ref: str | None = Field(None, max_length=500)
     # Sending the same key again returns the post created the first time. Unique per account: the
     # same key in another account is another post.
@@ -205,6 +207,7 @@ class PostPatch(BaseModel):
     thumb_offset_ms: int | None = None
     # Reels only: shown to non-followers first (see TrialMode).
     trial: TrialMode | None = None
+    ai_generated: bool | None = None
     source_ref: str | None = Field(None, max_length=500)
 
 
@@ -230,6 +233,7 @@ class PostOut(BaseModel):
     cover_media_id: str | None
     thumb_offset_ms: int | None
     trial: TrialMode | None
+    ai_generated: bool
     source_ref: str | None
     idempotency_key: str | None
     content_hash: str
@@ -272,6 +276,7 @@ def _check(session: Session, account_id: str | None, post: Post) -> Check:
         media.get(post.cover_media_id) if post.cover_media_id else None,
         post.thumb_offset_ms,
         TrialMode(post.trial) if post.trial else None,
+        post.ai_generated,
     )
 
 
@@ -298,6 +303,7 @@ def _set_content(
     cover_id: str | None,
     thumb_offset_ms: int | None,
     trial: TrialMode | None,
+    ai_generated: bool,
 ) -> None:
     media = _media(session, account_id, item_ids + ([cover_id] if cover_id else []))
     post.type = post_type
@@ -305,6 +311,7 @@ def _set_content(
     post.cover_media_id = cover_id
     post.thumb_offset_ms = thumb_offset_ms
     post.trial = trial
+    post.ai_generated = ai_generated
     post.content_hash = catalog.content_hash(
         post_type,
         caption,
@@ -312,6 +319,7 @@ def _set_content(
         media.get(cover_id) if cover_id else None,
         thumb_offset_ms,
         trial,
+        ai_generated,
     )
     session.add(post)
     # Flush the removal first: the new items reuse the (post_id, position) keys.
@@ -381,6 +389,7 @@ def create_post(
         body.cover_media_id,
         body.thumb_offset_ms,
         body.trial,
+        body.ai_generated,
     )
     return _out(session, account_id, post)
 
@@ -433,7 +442,7 @@ def update_post(post_id: str, body: PostPatch, session: SessionDep, account: Acc
     post = _post(session, account, post_id)
     _require_status(post, EDITABLE, "edit")
     fields = body.model_fields_set
-    for required in ("type", "caption", "items"):
+    for required in ("type", "caption", "items", "ai_generated"):
         if required in fields and getattr(body, required) is None:
             raise _error(422, "invalid_value", f"{required} cannot be null.")
     _set_content(
@@ -446,6 +455,7 @@ def update_post(post_id: str, body: PostPatch, session: SessionDep, account: Acc
         body.cover_media_id if "cover_media_id" in fields else post.cover_media_id,
         body.thumb_offset_ms if "thumb_offset_ms" in fields else post.thumb_offset_ms,
         body.trial if "trial" in fields else (TrialMode(post.trial) if post.trial else None),
+        body.ai_generated if "ai_generated" in fields else post.ai_generated,
     )
     if "source_ref" in fields:
         post.source_ref = body.source_ref

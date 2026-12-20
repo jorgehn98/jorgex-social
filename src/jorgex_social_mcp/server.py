@@ -40,6 +40,13 @@ Trial = Annotated[
         "one video must be manual: auto judges each reel alone and can share more than one."
     ),
 ]
+AiGenerated = Annotated[
+    bool | None,
+    Field(
+        description="Instagram's AI info label: true when the photo or video was made or "
+        "realistically altered with AI. Not for a caption written with AI. Not on stories."
+    ),
+]
 Channel = Annotated[
     str, Field(description="comment (top-level comments on posts) or message (direct messages).")
 ]
@@ -110,6 +117,10 @@ missed_schedule. With 50 posts \
 published in the last 24 hours, the next due post fails as daily_limit without reaching Instagram; \
 schedule it again for later. Do not write a caption that requires following, liking or \
 commenting to receive promised content: Meta's spam policy lists engagement gating.
+
+AI label: set ai_generated on a post whose photo or video was made or realistically altered \
+with AI, so Instagram shows its AI info label; ask the operator when unsure. It does not apply to \
+a caption written with AI, and stories cannot carry it yet. It is part of content_hash.
 
 Trial reels: a reel with trial manual or auto is shown only to non-followers at first. To \
 compare variants of one video, publish each as a separate manual trial reel, compare them with \
@@ -357,6 +368,7 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
             int | None, Field(description="Video frame used as thumbnail, in milliseconds.")
         ] = None,
         trial: Trial = None,
+        ai_generated: AiGenerated = None,
         source_ref: Annotated[
             str | None, Field(description="Your own reference for this post.")
         ] = None,
@@ -378,6 +390,7 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
             "cover_media_id": cover_media_id,
             "thumb_offset_ms": thumb_offset_ms,
             "trial": trial,
+            "ai_generated": ai_generated,
             "source_ref": source_ref,
             "idempotency_key": idempotency_key,
         }
@@ -391,6 +404,7 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         cover_media_id: str | None = None,
         thumb_offset_ms: int | None = None,
         trial: Trial = None,
+        ai_generated: AiGenerated = None,
         source_ref: str | None = None,
         clear: Annotated[
             list[CLEARABLE] | None, Field(description="Optional fields to remove.")
@@ -407,6 +421,7 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
             "cover_media_id": cover_media_id,
             "thumb_offset_ms": thumb_offset_ms,
             "trial": trial,
+            "ai_generated": ai_generated,
             "source_ref": source_ref,
         }
         given = {k: v for k, v in given.items() if v is not None}

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from jorgex_social.account.models import Connection
@@ -104,6 +104,8 @@ class Post(Base):
     cover_media_id: Mapped[str | None] = mapped_column(ForeignKey("media.id"))
     thumb_offset_ms: Mapped[int | None] = mapped_column(Integer)
     trial: Mapped[str | None] = mapped_column(String(8))  # TrialMode; reels only
+    # Sent as is_ai_generated: Instagram shows its "AI info" label on the post. Not on stories.
+    ai_generated: Mapped[bool] = mapped_column(Boolean, default=False)
     scheduled_for: Mapped[datetime | None] = mapped_column(UTCDateTime)
     published_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     external_ref: Mapped[str | None] = mapped_column(String(64))
