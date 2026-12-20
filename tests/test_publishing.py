@@ -248,6 +248,23 @@ def test_catalog_endpoint_declares_the_limits(client, headers):
 
     assert body["post_types"]["carousel"]["items"]["max"] == 10
     assert body["caption"] == {"max_chars": 2200, "max_hashtags": 30}
+    assert {t: rules["ai_generated"] for t, rules in body["post_types"].items()} == {
+        "image": True,
+        "reel": True,
+        "carousel": True,
+        "story": False,
+    }
+
+
+def test_a_labelled_story_cannot_be_scheduled(client, headers):
+    story = create(
+        client, headers, type="story", items=[upload(client, headers)], ai_generated=True
+    )
+    response = client.post(f"/v1/posts/{story['id']}/publish-now", json={}, headers=headers)
+
+    assert [e["code"] for e in story["errors"]] == ["ai_generated_not_allowed"]
+    assert response.status_code == 422
+    assert [e["code"] for e in response.json()["detail"]["errors"]] == ["ai_generated_not_allowed"]
 
 
 # Posts

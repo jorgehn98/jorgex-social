@@ -26,6 +26,24 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # A labelled post whose attempt is unresolved can be published again by the worker (it retries
+    # an attempt that never reached media_publish), and without the column it would go out without
+    # its label. There is no right answer to pick for it, so stop until it is resolved.
+    unresolved = (
+        op.get_bind()
+        .execute(
+            sa.text(
+                "SELECT count(*) FROM posts "
+                "WHERE ai_generated AND status IN ('publishing', 'outcome_unknown')"
+            )
+        )
+        .scalar_one()
+    )
+    if unresolved:
+        raise RuntimeError(
+            f"{unresolved} post(s) with the AI label are publishing or outcome_unknown: "
+            "let them finish or resolve them, then downgrade again."
+        )
     # Without the column a scheduled post would go out without its AI label: back to draft.
     op.execute(
         "UPDATE posts SET status = 'draft', scheduled_for = NULL "
