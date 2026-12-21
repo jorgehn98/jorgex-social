@@ -53,8 +53,15 @@ services:
       api:
         condition: service_healthy
         restart: true
+    # Unhealthy when an account's comments and messages have gone unpolled for too long: a hung
+    # worker or polls that keep failing. Docker does not restart it for that; it is for whatever
+    # watches the containers. The image's own healthcheck asks the API, which is not here.
     healthcheck:
-      disable: true
+      test: ["CMD", "jorgex-social", "worker-health"]
+      interval: 1m
+      timeout: 30s
+      start_period: 5m
+      retries: 3
     # On SIGTERM the worker finishes the attempt in progress before exiting. A single post (one
     # container, its processing wait and the publish call) fits in this window; a kill mid-attempt
     # is recovered when the worker starts again (it resolves its predecessor's unfinished attempt).

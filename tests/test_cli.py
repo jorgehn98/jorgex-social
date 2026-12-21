@@ -434,3 +434,23 @@ def test_the_worker_only_builds_tasks_for_connected_accounts_in_real_mode(settin
     accounts(sessions)
 
     assert set(built) == {connected_id}  # the draft row is not worked on
+
+
+def test_worker_health_fails_while_an_account_goes_unpolled(settings, monkeypatch, capsys):
+    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
+    main(["worker-health"])  # nothing connected: nothing to poll
+    assert capsys.readouterr().out == "ok\n"
+
+    sessions = make_sessionmaker(make_engine(settings))
+    with sessions() as session, session.begin():
+        account = scope.current_account(session, network_for(settings))
+        account.external_account_id, account.username = "17841400000000000", "simulated_account"
+
+    with pytest.raises(SystemExit, match="simulated_account: replies last polled never"):
+        main(["worker-health"])
+
+    with sessions() as session, session.begin():
+        scope.current_account(session, network_for(settings)).replies_polled_at = datetime.now(UTC)
+
+    main(["worker-health"])
+    assert capsys.readouterr().out == "ok\n"

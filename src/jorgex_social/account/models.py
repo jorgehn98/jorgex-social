@@ -93,6 +93,9 @@ class Connection(Base):
     checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     # Last notification from the network's webhook with a valid signature.
     webhook_notified_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # When the worker last completed a poll of this account's comments and messages. A worker that
+    # hangs, or whose polls keep failing, leaves it behind (`jorgex-social worker-health`).
+    replies_polled_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     # While on, nothing is written to the network for this account (account/kill_switch.py).
     kill_switch: Mapped[bool] = mapped_column(Boolean, default=False)
     # When the switch was last turned on or off; null if it never was.

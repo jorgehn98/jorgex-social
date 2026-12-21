@@ -33,7 +33,7 @@ from jorgex_social.instagram.errors import InstagramError
 from jorgex_social.instagram.fake import FakeInstagram
 from jorgex_social.oauth import store as oauth
 from jorgex_social.publishing.worker import SIMULATED_PUBLIC_URL, PublishTask, PurgeTask
-from jorgex_social.replies.task import ReplyTask
+from jorgex_social.replies.task import ReplyTask, stalled
 from jorgex_social.stats.snapshots import SnapshotTask
 
 log = logging.getLogger(__name__)
@@ -352,6 +352,28 @@ def cmd_worker(_: argparse.Namespace, settings: Settings) -> None:
     loop.join()
 
 
+def cmd_worker_health(_: argparse.Namespace, settings: Settings) -> None:
+    """The worker's healthcheck: fails when an account the worker should be polling has gone too
+    long without a completed poll of its comments and messages, which is what a hung worker or a
+    poll that keeps failing look like from outside. Only reads the database."""
+    sessions = make_sessionmaker(make_engine(settings, write=False))
+    now = SystemClock().now()
+    with sessions() as session:
+        late = stalled(
+            scope.accounts_of(session, network_for(settings)),
+            now,
+            timedelta(seconds=settings.reply_poll_seconds),
+        )
+        lines = [
+            f"{account.username or account.id}: replies last polled "
+            f"{account.replies_polled_at.isoformat() if account.replies_polled_at else 'never'}"
+            for account in late
+        ]
+    if lines:
+        raise SystemExit("\n".join(lines))
+    print("ok")
+
+
 class RemovedOption(argparse.Action):
     """A flag that existed and does not any more: the operator gets the reason, not argparse's
     "unrecognized arguments"."""
@@ -444,6 +466,13 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int, default=8000)
 
     sub.add_parser("worker", help="run the background worker")
+    sub.add_parser(
+        "worker-health",
+        help=(
+            "exit with an error when the worker has stopped polling an account's comments and "
+            "messages (the worker container's healthcheck)"
+        ),
+    )
     return parser
 
 
@@ -479,6 +508,8 @@ def main(argv: list[str] | None = None) -> None:
                 cmd_serve(args, settings)
             case "worker":
                 cmd_worker(args, settings)
+            case "worker-health":
+                cmd_worker_health(args, settings)
     # Messages of these errors never carry the token (instagram/client.py, account/crypto.py).
     except (
         TokenError,

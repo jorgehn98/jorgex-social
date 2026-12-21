@@ -55,6 +55,7 @@
     <div class="label">Webhook</div>
     <div class="value">{% if account.webhook.configured %}{{ pill("configured", "ok") }}{% else %}{{ pill("not configured", "draft") }}{% endif %}</div>
     <p class="muted mono">last {{ account.webhook.last_notification_at | when }}</p>
+    <p class="muted mono">replies polled {{ account.replies_polled_at | when }}</p>
   </div>
   <div class="card stat">
     <div class="label">Open incidents</div>

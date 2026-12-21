@@ -22,7 +22,8 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from jorgex_social.account import incidents, kill_switch, scope
-from jorgex_social.account.models import Connection, IncidentType
+from jorgex_social.account.connection import status_at
+from jorgex_social.account.models import Connection, ConnectionStatus, IncidentType
 from jorgex_social.clock import Clock
 from jorgex_social.config import Settings
 from jorgex_social.instagram.errors import (
@@ -62,6 +63,10 @@ RECENT_MEDIA_TO_POLL = 50
 # webhook_silent: the webhook has delivered nothing for this long while polling found activity
 # from the same period.
 WEBHOOK_SILENCE = timedelta(hours=24)
+# worker-health: how long an account may go without a completed poll, or this many poll intervals
+# when that is longer.
+POLL_STALE_AFTER = timedelta(minutes=30)
+POLL_STALE_INTERVALS = 5
 
 # Nothing was sent and the cause affects every send: stop and try again on the next poll.
 _RETRY_LATER = (CredentialUnavailable, AuthError, RateLimited)
@@ -79,12 +84,38 @@ def _log_failure(what: str, exc: Exception, **extra) -> None:
         log.error(f"{what} failed", extra={**extra, "error_type": type(exc).__name__})
 
 
-def _isolated(what: str, step: Callable[..., None], *args) -> None:
-    """Runs one step of the cycle so that its failure stops none of the others."""
+def _isolated(what: str, step: Callable[..., None], *args) -> bool:
+    """Runs one step of the cycle so that its failure stops none of the others. True if it
+    completed."""
     try:
         step(*args)
     except Exception as exc:
         _log_failure(what, exc)
+        return False
+    return True
+
+
+class PollFailed(Exception):
+    """Every media or every conversation of a poll failed: the poll read nothing, even though
+    each failure on its own was only logged."""
+
+
+def stalled(
+    accounts: Iterable[Connection], now: datetime, poll_every: timedelta
+) -> list[Connection]:
+    """The accounts the worker should be polling and has not completed a poll of for too long:
+    a hung worker, or polls that keep failing. Left out are the accounts not connected yet, the
+    ones whose credential no longer works and the ones with the kill switch on (which a
+    restricted account turns on by itself): each of those has its own status or incident."""
+    limit = max(POLL_STALE_AFTER, POLL_STALE_INTERVALS * poll_every)
+    return [
+        account
+        for account in accounts
+        if scope.connected(account)
+        and not account.kill_switch
+        and status_at(account, now) in {ConnectionStatus.OK, ConnectionStatus.EXPIRING}
+        and (account.replies_polled_at is None or now - account.replies_polled_at > limit)
+    ]
 
 
 @dataclass(frozen=True)
@@ -153,11 +184,15 @@ class ReplyTask:
             if own is None:
                 log.warning("no connected account yet; not polling comments or messages")
             else:
-                for name, step in (
-                    ("comments", self.poll_comments),
-                    ("messages", self.poll_messages),
-                ):
+                completed = [
                     _isolated(f"{name} poll", self._poll, step, sessions, own, now)
+                    for name, step in (
+                        ("comments", self.poll_comments),
+                        ("messages", self.poll_messages),
+                    )
+                ]
+                if all(completed):
+                    _isolated("poll record", self._record_poll, sessions, now)
         if not self._hold_sends:
             _isolated("delivery", self.deliver, sessions)
         if polling:
@@ -194,13 +229,18 @@ class ReplyTask:
         with sessions() as session:
             named = {r.media_ref for r in active_rules(session, self.account_id, Channel.COMMENT)}
         # One odd media never stops the others; a failure that affects every call stops the poll.
-        for media_ref in recent + sorted(named - {None} - set(recent)):
+        media_refs = recent + sorted(named - {None} - set(recent))
+        failed = 0
+        for media_ref in media_refs:
             try:
                 self._poll_media(sessions, own, now, media_ref)
             except _STOP_POLL:
                 raise
             except Exception as exc:
+                failed += 1
                 _log_failure("comments poll", exc, media_ref=media_ref)
+        if media_refs and failed == len(media_refs):
+            raise PollFailed(f"all {failed} media failed")
 
     def _poll_media(self, sessions: sessionmaker, own: str, now: datetime, media_ref: str) -> None:
         comments = self.instagram.list_comments(media_ref)
@@ -208,17 +248,28 @@ class ReplyTask:
             self.intake.comments(session, own, [(media_ref, c) for c in comments], now, Source.POLL)
 
     def poll_messages(self, sessions: sessionmaker, own: str, now: datetime) -> None:
+        read = failed = 0
         for conversation in self.instagram.list_conversations(since=now - MESSAGING_WINDOW):
             if self._read.get(conversation.id) == conversation.updated_at:
                 continue
+            read += 1
             try:
                 self._poll_conversation(sessions, own, now, conversation.id)
             except _STOP_POLL:
                 raise
             except Exception as exc:
+                failed += 1
                 _log_failure("messages poll", exc)
             else:
                 self._read[conversation.id] = conversation.updated_at
+        if read and failed == read:
+            raise PollFailed(f"all {failed} conversations failed")
+
+    def _record_poll(self, sessions: sessionmaker, now: datetime) -> None:
+        with sessions() as session, session.begin():
+            account = session.get(Connection, self.account_id)
+            if account is not None:
+                account.replies_polled_at = now
 
     def _poll_conversation(
         self, sessions: sessionmaker, own: str, now: datetime, conversation_id: str

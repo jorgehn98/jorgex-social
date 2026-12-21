@@ -536,8 +536,10 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         """The account this token works on, as the service sees it: whether the service runs in
         simulation (true: nothing reaches Instagram; false: publishing, rules and the kill switch
         act on the real account), connection status, publishing limits, kill switch, number of
-        this account's open incidents and its webhook (configured, time of the last valid
-        notification). Never includes the credential, and never another account."""
+        this account's open incidents, its webhook (configured, time of the last valid
+        notification) and replies_polled_at, the last completed poll of its comments and
+        messages: a few minutes old while the worker runs, much older when replies have stopped.
+        Never includes the credential, and never another account."""
         return call("GET", "/v1/account")
 
     def list_incidents(

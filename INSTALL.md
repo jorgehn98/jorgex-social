@@ -59,6 +59,13 @@ Run exactly one worker: two would both publish what is due. The worker holds a l
 database, so a second one (`--scale worker=2`) exits with an error and restarts in a loop. The lock is
 reliable on a local Docker volume, not necessarily on a network filesystem; keep `/data` local.
 
+The worker's healthcheck is `jorgex-social worker-health`: the container turns `unhealthy` when a
+connected account has gone 30 minutes without a completed poll of its comments and messages (a hung
+worker, or polls that keep failing), and the command prints which account and since when. Docker
+does not restart it for that, so point your container monitoring at it. Accounts whose credential
+no longer works or whose kill switch is on are left out: their status and incidents already say so.
+The same time is `replies_polled_at` in `GET /v1/account`.
+
 A fresh install runs in simulation mode: a fake Instagram with synthetic data, and no call ever
 reaches Meta. Simulation has a single fake account, so connecting again refreshes it. In real mode a
 token works on one account and can reach nothing of any other, so connect each account first and
