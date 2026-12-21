@@ -27,7 +27,7 @@ from jorgex_social.instagram.types import ContainerKind, ContainerRequest
 from jorgex_social.logs import JsonFormatter, hide_query_strings
 from jorgex_social.publishing.models import Post
 from jorgex_social.replies.intake import Intake
-from jorgex_social.replies.models import Conversation, Delivery, Event
+from jorgex_social.replies.models import Conversation, Delivery, Event, Rule
 from jorgex_social.replies.task import ReplyTask
 from jorgex_social.replies.webhook import parse
 
@@ -546,8 +546,6 @@ def add_account(sessions, username="second_account") -> str:
 
 
 def add_message_rule(sessions, account_id) -> None:
-    from jorgex_social.replies.rules import Rule
-
     with sessions() as session, session.begin():
         session.add(
             Rule(
@@ -613,6 +611,30 @@ def test_one_notification_with_two_accounts_feeds_each_account_s_own(
     assert notified == {first: clock.now(), second: clock.now()}
     assert MARKERS[1] not in dump(settings)
     assert MARKERS[1] not in logged(caplog)
+
+
+def test_a_rule_that_expires_while_the_notification_waits_does_not_reply(
+    client, sessions, task, clock, monkeypatch
+):
+    """Handling the accounts before this one, or waiting for the write lock, takes time: what
+    counts is when this account's part is handled, not when the notification came in."""
+    first = account_rows(sessions)[ACCOUNT_ID].id
+    add_message_rule(sessions, first)
+    with sessions() as session, session.begin():
+        session.scalars(select(Rule)).one().expires_at = clock.now() + timedelta(minutes=1)
+    lookup = scope.connection_by_external_id
+
+    def slow(*args):
+        clock.advance(minutes=2)
+        return lookup(*args)
+
+    monkeypatch.setattr(scope, "connection_by_external_id", slow)
+
+    assert notify(client, message_payload("mid-late", "precio")).status_code == 200
+
+    assert [event.external_ref for event in events(sessions)] == ["mid-late"]
+    with sessions() as session:
+        assert session.scalars(select(Delivery)).all() == []
 
 
 def test_a_notification_of_one_account_touches_nothing_of_the_other(

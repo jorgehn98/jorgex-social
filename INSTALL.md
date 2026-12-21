@@ -632,7 +632,9 @@ Too many automatic replies can get an Instagram account restricted, so they are 
   automation users, not published by Meta, so a rule with warnings can still be activated. A comment
   rule on every post without `expires_at` also gets one, since it answers on posts published later.
 - A rule can have `expires_at`, a future time: from then on it matches nothing, and the worker
-  deactivates it on its next poll (`rule.expired` in the audit log). To extend it, set a later
+  deactivates it on its next poll (`rule.expired` in the audit log). Replies already queued are
+  still sent, and a comment or message the service reads after the end gets none, even if it was
+  written before. To extend it, set a later
   `expires_at`, or `null` for no end, and activate it again; activating a rule past its
   `expires_at` is refused. Each active rule tied to a post keeps that post in the comment poll,
   one or more Instagram calls every poll, so ending campaign rules also saves calls against

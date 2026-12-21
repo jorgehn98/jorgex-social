@@ -378,7 +378,8 @@ def test_rules(body: RuleTestIn, request: Request, session: SessionDep, account:
             note = f"The rule only applies to comments on media {needed}; pass that media_ref."
     expired_at = body.rule_id is not None and candidates[0].expires_at
     if expired_at and expired_at <= now:
-        note = f"The rule expired at {expired_at.isoformat()} and answers nothing."
+        expired = f"The rule expired at {expired_at.isoformat()} and answers nothing."
+        note = f"{expired} {note}" if note else expired
     return RuleTestOut(
         rule=RuleOut.model_validate(rule, from_attributes=True) if rule else None,
         public_replies=content.get("public_replies", []),

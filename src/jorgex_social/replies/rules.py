@@ -259,9 +259,15 @@ def bind_to_published(session: Session, post: Post, now: datetime) -> None:
             detail={"post_id": post.id, "media_ref": post.external_ref},
         )
     # Only what a bound rule could answer: no active rule, or older than all their activations,
-    # and reading it again could only fire some other rule.
+    # and reading it again could only fire some other rule. An expired one answers nothing, even
+    # if the worker has not deactivated it yet.
     floors = [
-        r.activated_at for r in waiting if r.active and r.archived_at is None and r.activated_at
+        r.activated_at
+        for r in waiting
+        if r.active
+        and r.archived_at is None
+        and r.activated_at
+        and (r.expires_at is None or r.expires_at > now)
     ]
     if not floors:
         return

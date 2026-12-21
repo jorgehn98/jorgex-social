@@ -543,19 +543,25 @@ def test_a_comment_from_before_activation_keeps_its_event_and_stays_unanswered(
     assert [target for _, target, _ in ig.sent] == [after]
 
 
-@pytest.mark.parametrize("state", ["never_activated", "deactivated", "archived"])
+@pytest.mark.parametrize("state", ["never_activated", "deactivated", "archived", "expired"])
 def test_a_rule_that_cannot_answer_is_bound_but_forgets_nothing(
     client, headers, ig, sessions, clock, replies, state
 ):
     post_id = make_post(client, headers)
-    rule = make_rule(client, headers, post_id=post_id, activate=state != "never_activated")
-    if state != "never_activated":
+    end = (clock.now() + timedelta(hours=1)).isoformat() if state == "expired" else None
+    rule = make_rule(
+        client, headers, post_id=post_id, activate=state != "never_activated", expires_at=end
+    )
+    if state in ("deactivated", "archived"):
         action = "deactivate" if state == "deactivated" else "archive"
         client.post(f"/v1/rules/{rule['id']}/{action}", headers=headers)
     media = other_media(ig)
     ig.add_comment(media, "precio", author_id=PERSON)
     replies(sessions)
     [kept] = events_of(sessions, media)
+    if state == "expired":
+        clock.advance(hours=2)  # still active: the worker has not passed since
+        assert get_rule(client, headers, rule["id"])["active"] is True
 
     bind(sessions, post_id, media, clock.now())
 

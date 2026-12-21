@@ -2068,6 +2068,34 @@ def test_an_expired_rule_stops_answering_and_is_deactivated(
         ]
 
 
+@pytest.mark.parametrize("channel", ["comment", "message"])
+def test_a_rule_that_expires_while_instagram_answers_does_not_reply(
+    client, headers, ig, sessions, task, clock, channel
+):
+    content = {"keywords": ["precio"], "private_replies": ["A", "B", "C"]}
+    end = START + timedelta(minutes=1)
+    rule = make_rule(client, headers, channel, content, expires_at=end.isoformat())
+    if channel == "comment":
+        ig.add_comment(publish(ig), "precio", author_id=PERSON)
+        call = "list_comments"
+    else:
+        ig.add_message(PERSON, "precio")
+        call = "list_messages"
+    original = getattr(ig, call)
+
+    def slow(ref):
+        found = original(ref)
+        clock.advance(minutes=2)
+        return found
+
+    setattr(ig, call, slow)
+    task(sessions)
+
+    assert count(sessions, Event) == 1
+    assert ig.sent == []
+    assert _rule_now(client, headers, rule["id"])["active"] is False
+
+
 def test_the_post_of_an_expired_rule_leaves_the_poll(client, headers, ig, sessions, task, clock):
     old = publish(ig)
     clock.advance(days=40)
@@ -2141,6 +2169,18 @@ def test_a_rule_test_says_when_the_rule_has_expired(client, headers, clock):
 
     assert run()["rule"] is None
     assert "expired" in run(rule_id=rule["id"])["note"]
+
+    # Neither note hides the other: which media the rule needs, and that it has expired.
+    tied = make_rule(
+        client,
+        headers,
+        media_ref="m1",
+        expires_at=(clock.now() + timedelta(hours=1)).isoformat(),
+    )
+    clock.advance(hours=2)
+    note = run(rule_id=tied["id"])["note"]
+    assert "expired" in note
+    assert "pass that media_ref" in note
 
 
 def test_only_a_comment_rule_on_every_post_is_warned_for_having_no_end(client, headers):

@@ -203,7 +203,7 @@ class ReplyTask:
         if not self._hold_sends:
             _isolated("delivery", self.deliver, sessions)
         if polling:
-            _isolated("rule expiry", self.expire_rules, sessions, now)
+            _isolated("rule expiry", self.expire_rules, sessions)
             _isolated("purge", self.purge, sessions, now)
             _isolated("webhook health", self.watch_webhook, sessions, now)
 
@@ -243,7 +243,7 @@ class ReplyTask:
         failed = 0
         for media_ref in media_refs:
             try:
-                self._poll_media(sessions, own, now, media_ref)
+                self._poll_media(sessions, own, media_ref)
             except _STOP_POLL:
                 raise
             except Exception as exc:
@@ -252,8 +252,11 @@ class ReplyTask:
         if media_refs and failed == len(media_refs):
             raise PollFailed(f"all {failed} media failed")
 
-    def _poll_media(self, sessions: sessionmaker, own: str, now: datetime, media_ref: str) -> None:
+    def _poll_media(self, sessions: sessionmaker, own: str, media_ref: str) -> None:
         comments = self.instagram.list_comments(media_ref)
+        # Not the poll's start: calls to Instagram can take minutes, and a rule that expired
+        # meanwhile must not answer.
+        now = self.clock.now()
         with sessions() as session, session.begin():
             self.intake.comments(session, own, [(media_ref, c) for c in comments], now, Source.POLL)
 
@@ -266,7 +269,7 @@ class ReplyTask:
             if self._read.get(conversation.id) == conversation.updated_at:
                 continue
             try:
-                self._poll_conversation(sessions, own, now, conversation.id)
+                self._poll_conversation(sessions, own, conversation.id)
             except _STOP_POLL:
                 raise
             except Exception as exc:
@@ -277,9 +280,9 @@ class ReplyTask:
         if conversations and failed == len(conversations):
             raise PollFailed(f"all {failed} conversations failed")
 
-    def expire_rules(self, sessions: sessionmaker, now: datetime) -> None:
+    def expire_rules(self, sessions: sessionmaker) -> None:
         with sessions() as session, session.begin():
-            expire_rules(session, self.account_id, now)
+            expire_rules(session, self.account_id, self.clock.now())
 
     def _record_poll(self, sessions: sessionmaker, now: datetime) -> None:
         with sessions() as session, session.begin():
@@ -287,10 +290,9 @@ class ReplyTask:
             if account is not None:
                 account.replies_polled_at = now
 
-    def _poll_conversation(
-        self, sessions: sessionmaker, own: str, now: datetime, conversation_id: str
-    ) -> None:
+    def _poll_conversation(self, sessions: sessionmaker, own: str, conversation_id: str) -> None:
         messages = self.instagram.list_messages(conversation_id)
+        now = self.clock.now()  # as in _poll_media
         with sessions() as session, session.begin():
             self.intake.messages(session, own, messages, now, Source.POLL)
 

@@ -151,10 +151,11 @@ rule answers a person once per post. Replies go out at a limited pace per minute
 one may simply be waiting; public replies expire 24 hours after the comment and have their own, \
 lower hourly cap. A sent delivery means Instagram accepted the reply, not that it was delivered. \
 A rule can have an expires_at: from then on it matches nothing and the worker deactivates it \
-(rule.expired in the audit log). Give one to every rule made for a campaign; a comment rule on \
-every post without one has the warning every_post_without_expiry, since it also answers on posts \
-published later. Each active rule tied to a post keeps that post in the comment poll, so a \
-forgotten one costs Instagram calls until it expires or is deactivated.
+(rule.expired in the audit log). Replies queued before are still sent, and a comment read after \
+the end gets none, even if written before it. Give one to every rule made for a campaign; a \
+comment rule on every post without one has the warning every_post_without_expiry, since it also \
+answers on posts published later. Each active rule tied to a post keeps that post in the comment \
+poll, so a forgotten one costs Instagram calls until it expires or is deactivated.
 
 A rule for a post that is not out yet: `create_post`, `create_rule` with its post_id, \
 `activate_rule`, `schedule_post`, in that order, and nothing else is needed. Until the post is \
@@ -714,8 +715,9 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         expires_at: Annotated[
             str | None,
             Field(
-                description="When the rule stops answering, ISO 8601 with offset, in the future. "
-                "The worker then deactivates it. Omit for no end."
+                description="When the rule stops matching, ISO 8601 with offset, in the future. "
+                "The worker then deactivates it. Replies already queued are still sent. Omit for "
+                "no end."
             ),
         ] = None,
     ) -> str:
