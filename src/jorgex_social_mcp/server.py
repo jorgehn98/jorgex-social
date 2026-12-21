@@ -318,11 +318,12 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         offset: Offset = None,
     ) -> str:
         """Posts, newest first, each with its content_hash and catalog errors and warnings. Only
-        drafts and scheduled posts are checked; the others always show none."""
+        drafts, scheduled and failed posts are checked; the others always show none."""
         return call("GET", "/v1/posts", query={"status": status, "limit": limit, "offset": offset})
 
     def get_post(post_id: PostId) -> str:
-        """One post with its publish attempts."""
+        """One post with its publish attempts. Catalog errors and warnings are only worked out
+        for drafts, scheduled and failed posts."""
         return call("GET", "/v1/posts/{}", post_id)
 
     def upload_media(
