@@ -334,7 +334,7 @@ Every tool of the local MCP server is there, and each call is checked against wh
 denied group answers with a `forbidden` error. Files are not read from a path, which would be the
 server's: the `create_upload_url` tool gives a one-use URL, valid ten minutes, and the agent sends
 the file from its machine with `curl --data-binary @/path/to/photo.jpg '<url>'`. The URL is the only
-credential; it takes one file, up to 300 MB. A grant gets at most 5 unused URLs at once and 20 an
+credential; it takes one file, up to 300 MB. A grant gets at most 12 unused URLs at once and 20 an
 hour.
 
 Grants are listed and ended from the server:

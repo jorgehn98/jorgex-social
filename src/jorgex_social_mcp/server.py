@@ -317,7 +317,8 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         limit: Limit = None,
         offset: Offset = None,
     ) -> str:
-        """Posts, newest first, each with its content_hash and catalog errors and warnings."""
+        """Posts, newest first, each with its content_hash and catalog errors and warnings. Only
+        drafts and scheduled posts are checked; the others always show none."""
         return call("GET", "/v1/posts", query={"status": status, "limit": limit, "offset": offset})
 
     def get_post(post_id: PostId) -> str:

@@ -428,16 +428,16 @@ def test_an_upload_url_does_not_outlive_its_grant(app, agent, browser, clock):
 def test_upload_urls_are_limited_per_grant(agent, browser, clock):
     client_id, tokens = connect(agent, browser, posts="write")
     token = tokens["access_token"]
-    paths = [new_url(agent, token) for _ in range(5)]
+    paths = [new_url(agent, token) for _ in range(12)]
 
-    sixth = api(agent, token, "/v1/upload-urls", "POST")
-    assert sixth.status_code == 429
-    assert sixth.json()["detail"]["code"] == "too_many_upload_urls"
+    thirteenth = api(agent, token, "/v1/upload-urls", "POST")
+    assert thirteenth.status_code == 429
+    assert thirteenth.json()["detail"]["code"] == "too_many_upload_urls"
 
     # Used ones free their place, but no more than twenty an hour.
     for path in paths:
         agent.post(path, content=JPEG)
-    for _ in range(15):
+    for _ in range(8):
         agent.post(new_url(agent, token), content=JPEG)
         clock.advance(seconds=1)
     assert api(agent, token, "/v1/upload-urls", "POST").status_code == 429

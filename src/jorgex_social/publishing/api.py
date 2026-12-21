@@ -281,12 +281,14 @@ def _check(session: Session, account_id: str | None, post: Post) -> Check:
 
 
 def _out(session: Session, account_id: str | None, post: Post, *, detail: bool = False) -> dict:
-    check = _check(session, account_id, post)
+    # The catalog only matters while the post can still be edited and scheduled. Past that, its
+    # files are purged on schedule and every one would read as media_deleted.
+    check = _check(session, account_id, post) if post.status in EDITABLE else None
     out = {
         **{field: getattr(post, field) for field in PostOut.model_fields if hasattr(post, field)},
         "items": [item.media_id for item in post.items],
-        "errors": check.errors,
-        "warnings": check.warnings,
+        "errors": check.errors if check else [],
+        "warnings": check.warnings if check else [],
     }
     if detail:
         out["attempts"] = post.attempts
@@ -431,7 +433,8 @@ def next_scheduled(session: Session, account_id: str | None, limit: int) -> list
 
 @router.get("/posts/{post_id}", response_model=PostDetail, dependencies=PostsRead)
 def get_post(post_id: str, session: SessionDep, account: Account):
-    """One post with its publish attempts."""
+    """One post with its publish attempts. Catalog errors and warnings are only worked out for
+    drafts and scheduled posts."""
     return _out(session, account, _post(session, account, post_id), detail=True)
 
 

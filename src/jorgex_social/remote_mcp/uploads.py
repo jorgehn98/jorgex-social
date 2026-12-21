@@ -26,8 +26,9 @@ from jorgex_social.remote_mcp.models import UploadUrl
 log = logging.getLogger(__name__)
 
 LIFETIME = timedelta(minutes=10)
-# Per grant: URLs issued and not yet used, and URLs issued in the last hour.
-MAX_PENDING = 5
+# Per grant: URLs issued and not yet used, and URLs issued in the last hour. Enough pending for a
+# full carousel (10 items) and its cover, asked for before uploading any of them.
+MAX_PENDING = 12
 MAX_PER_HOUR = 20
 UPLOAD_PATH = "/upload"
 
