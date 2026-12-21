@@ -55,6 +55,9 @@ class AccountOut(BaseModel):
     kill_switch: bool
     open_incidents: int
     webhook: WebhookOut
+    # Last completed poll of the account's comments and messages: a few minutes old while the
+    # worker runs. Much older means replies have stopped (a hung worker or failing polls).
+    replies_polled_at: datetime | None
 
 
 class IncidentOut(BaseModel):
@@ -170,6 +173,7 @@ def account_out(
             configured=request.app.state.settings.webhook_enabled,
             last_notification_at=account and account.webhook_notified_at,
         ),
+        "replies_polled_at": account and account.replies_polled_at,
     }
     if not scope.connected(account):
         # The fake needs no credential, so simulation works before the worker's first check.

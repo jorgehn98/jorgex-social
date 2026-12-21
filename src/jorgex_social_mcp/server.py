@@ -192,9 +192,15 @@ kill_switch; both must be scheduled again. It also turns on by itself when Insta
 account as restricted, with an account_restricted incident holding Meta's code and subcode (its \
 `list_incidents`). Never turn it off on your own after that: ask a human to check the account \
 first. Turning it off closes that incident, and if Instagram refuses again both come back. Open \
-incidents (`list_incidents`) need a human; acknowledging one does not close it. After a \
+incidents (`list_incidents`) need a human; acknowledging one does not close it. \
+After a \
 restriction the API can keep answering while the account is limited, so calls that succeed prove \
 nothing: a human must check Account Status in the Instagram app.
+
+Replies polling: `get_account` replies_polled_at is the last completed poll of comments and \
+messages, minutes old while the worker runs; publishing a post holds it back while it lasts. Null \
+or hours old on a connected account with a working credential and the kill switch off means \
+replies have stopped: tell a human, since the worker needs checking on the server.
 
 Appearance: `get_appearance` shows the web interface's product name and the part of it in the \
 accent colour, its CSS, its icon, the CSS variables that can be overridden and warnings about \
@@ -536,8 +542,10 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         """The account this token works on, as the service sees it: whether the service runs in
         simulation (true: nothing reaches Instagram; false: publishing, rules and the kill switch
         act on the real account), connection status, publishing limits, kill switch, number of
-        this account's open incidents and its webhook (configured, time of the last valid
-        notification). Never includes the credential, and never another account."""
+        this account's open incidents, its webhook (configured, time of the last valid
+        notification) and replies_polled_at, the last completed poll of its comments and
+        messages: a few minutes old while the worker runs, much older when replies have stopped.
+        Never includes the credential, and never another account."""
         return call("GET", "/v1/account")
 
     def list_incidents(

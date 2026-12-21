@@ -22,7 +22,7 @@ from jorgex_social.instagram.types import ContainerKind, ContainerRequest
 from jorgex_social.logs import JsonFormatter
 from jorgex_social.replies.models import Conversation, Delivery, Event, Rule
 from jorgex_social.replies.rules import first_match, matches, opt_out_form, rule_warnings
-from jorgex_social.replies.task import ReplyTask
+from jorgex_social.replies.task import ReplyTask, stalled
 
 START = datetime(2026, 10, 29, 12, tzinfo=UTC)
 PERSON = "17900000000000042"
@@ -1885,3 +1885,141 @@ def test_each_account_sees_only_its_own_events_deliveries_and_conversations(app,
     assert [c["external_id"] for c in client.get("/v1/conversations", headers=theirs).json()] == [
         "person-other"
     ]
+
+
+# Polling health
+
+
+def polled_at(sessions, account_id):
+    with sessions() as session:
+        return session.get(Connection, account_id).replies_polled_at
+
+
+def test_a_completed_poll_is_recorded_on_the_account(ig, sessions, task, clock, account_id):
+    task(sessions)
+    clock.advance(minutes=5)
+    task(sessions)
+
+    assert polled_at(sessions, account_id) == START + timedelta(minutes=5)
+
+
+def test_a_poll_where_one_media_failed_still_counts(ig, sessions, task, account_id):
+    broken, _ = publish(ig), publish(ig)
+    list_comments = ig.list_comments
+
+    def odd(media_id):
+        if media_id == broken:
+            raise ValueError("could not parse")
+        return list_comments(media_id)
+
+    ig.list_comments = odd
+    task(sessions)
+
+    assert polled_at(sessions, account_id) == START
+
+
+def test_one_conversation_that_keeps_failing_does_not_fail_the_poll(
+    ig, sessions, task, clock, account_id
+):
+    ig.add_message(PERSON, "hola")
+    ig.add_message(OTHER_PERSON, "hola")
+    broken = ig.list_conversations()[0].id
+    list_messages = ig.list_messages
+
+    def odd(conversation_id):
+        if conversation_id == broken:
+            raise ValueError("could not parse")
+        return list_messages(conversation_id)
+
+    ig.list_messages = odd
+    task(sessions)
+    clock.advance(minutes=5)
+    task(sessions)  # the other conversation is skipped as read; only the broken one is tried
+
+    assert polled_at(sessions, account_id) == clock.now()
+
+
+def _all_comments_fail(ig):
+    publish(ig)
+    publish(ig)
+    ig.list_comments = lambda media_id: (_ for _ in ()).throw(ValueError("could not parse"))
+
+
+def _all_messages_fail(ig):
+    ig.add_message(PERSON, "hola")
+    ig.add_message(OTHER_PERSON, "hola")
+    ig.list_messages = lambda conversation_id: (_ for _ in ()).throw(ValueError("bad"))
+
+
+def _instagram_down(ig):
+    def down(max_items=None):
+        raise Unavailable("503")
+
+    ig.list_media = down
+
+
+def test_a_media_instagram_refuses_does_not_fail_the_poll(
+    client, headers, ig, sessions, task, clock, account_id
+):
+    gone = publish(ig)
+    clock.advance(days=40)  # no recent media: the rule's media is the only one polled
+    make_rule(client, headers, media_ref=gone)
+
+    def deleted(media_id):
+        raise Refused("does not exist", code=100, subcode=33)
+
+    ig.list_comments = deleted
+    task(sessions)
+
+    assert polled_at(sessions, account_id) == clock.now()
+
+
+@pytest.mark.parametrize("breakage", [_all_comments_fail, _all_messages_fail, _instagram_down])
+def test_a_poll_that_read_nothing_is_not_recorded(ig, sessions, task, account_id, breakage):
+    breakage(ig)
+
+    task(sessions)
+
+    assert polled_at(sessions, account_id) is None
+
+
+def _account(**fields):
+    defaults = {
+        "network": "instagram",
+        "external_account_id": "17841400000000001",
+        "username": "someone",
+        "status": "ok",
+        "kill_switch": False,
+        "credential_expires_at": None,
+        "replies_polled_at": START - timedelta(minutes=29),
+    }
+    return Connection(**{**defaults, **fields})
+
+
+@pytest.mark.parametrize(
+    ("fields", "is_stalled"),
+    [
+        ({}, False),
+        ({"replies_polled_at": START - timedelta(minutes=31)}, True),
+        ({"replies_polled_at": None}, True),  # connected and never polled
+        # The credential expires soon but still works: still polled.
+        ({"replies_polled_at": None, "credential_expires_at": START + timedelta(days=2)}, True),
+        # Each of these has its own status or incident.
+        ({"replies_polled_at": None, "external_account_id": ""}, False),
+        ({"replies_polled_at": None, "kill_switch": True}, False),
+        ({"replies_polled_at": None, "status": "revoked"}, False),
+        ({"replies_polled_at": None, "status": "unreadable"}, False),
+        ({"replies_polled_at": None, "credential_expires_at": START}, False),
+    ],
+)
+def test_an_account_is_stalled_when_its_polls_stop(fields, is_stalled):
+    account = _account(**fields)
+
+    assert (stalled([account], START, timedelta(seconds=120)) == [account]) is is_stalled
+
+
+def test_a_long_interval_widens_the_limit():
+    account = _account(replies_polled_at=START - timedelta(minutes=45))
+
+    assert stalled([account], START, timedelta(minutes=10)) == []
+    assert stalled([account], START, timedelta(minutes=5)) == [account]
