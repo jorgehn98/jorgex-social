@@ -32,7 +32,13 @@ from jorgex_social.instagram.client import InstagramClient
 from jorgex_social.instagram.errors import InstagramError
 from jorgex_social.instagram.fake import FakeInstagram
 from jorgex_social.oauth import store as oauth
-from jorgex_social.publishing.worker import SIMULATED_PUBLIC_URL, PublishTask, PurgeTask
+from jorgex_social.publishing.models import AttemptResult, PublishAttempt
+from jorgex_social.publishing.worker import (
+    SIMULATED_PUBLIC_URL,
+    STALE_ATTEMPT,
+    PublishTask,
+    PurgeTask,
+)
 from jorgex_social.replies.task import ReplyTask, stalled
 from jorgex_social.stats.snapshots import SnapshotTask
 
@@ -359,19 +365,37 @@ def cmd_worker_health(_: argparse.Namespace, settings: Settings) -> None:
     sessions = make_sessionmaker(make_engine(settings, write=False))
     now = SystemClock().now()
     with sessions() as session:
-        late = stalled(
-            scope.accounts_of(session, network_for(settings)),
-            now,
-            timedelta(seconds=settings.reply_poll_seconds),
+        # Publishing holds the whole pass, every account's polls included, and a carousel of
+        # videos can take longer than the limit: busy, not hung, until the attempt could only
+        # belong to a dead worker.
+        publishing = session.scalar(
+            select(PublishAttempt.id).where(
+                PublishAttempt.result == AttemptResult.IN_PROGRESS,
+                PublishAttempt.started_at > now - STALE_ATTEMPT,
+            )
         )
+        interval = max(settings.reply_poll_seconds, settings.worker_interval_seconds)
+        late = (
+            []
+            if publishing
+            else stalled(
+                scope.accounts_of(session, network_for(settings)),
+                now,
+                timedelta(seconds=interval),
+            )
+        )
+        # The connection's own state too: a credential revoked since its last check, or a long rate
+        # limit, also stops the polls before the hourly check can say so.
         lines = [
             f"{account.username or account.id}: replies last polled "
             f"{account.replies_polled_at.isoformat() if account.replies_polled_at else 'never'}"
+            f" (status {account.status}, connection checked "
+            f"{account.checked_at.isoformat() if account.checked_at else 'never'})"
             for account in late
         ]
     if lines:
         raise SystemExit("\n".join(lines))
-    print("ok")
+    print("ok (publishing)" if publishing else "ok")
 
 
 class RemovedOption(argparse.Action):

@@ -1,5 +1,6 @@
 import json
-from datetime import UTC, datetime
+import sqlite3
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import func, inspect, select
@@ -454,3 +455,52 @@ def test_worker_health_fails_while_an_account_goes_unpolled(settings, monkeypatc
 
     main(["worker-health"])
     assert capsys.readouterr().out == "ok\n"
+
+
+def _unpolled_account(settings, minutes):
+    sessions = make_sessionmaker(make_engine(settings))
+    with sessions() as session, session.begin():
+        account = scope.current_account(session, network_for(settings))
+        account.external_account_id, account.username = "17841400000000000", "simulated_account"
+        account.replies_polled_at = datetime.now(UTC) - timedelta(minutes=minutes)
+        return account.id
+
+
+def test_worker_health_allows_for_a_long_pass_interval(settings, monkeypatch, capsys):
+    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
+    _unpolled_account(settings, minutes=40)
+    with pytest.raises(SystemExit):
+        main(["worker-health"])
+
+    # One pass every ten minutes: polls can only come round that often.
+    monkeypatch.setenv("JORGEX_SOCIAL_WORKER_INTERVAL_SECONDS", "600")
+    main(["worker-health"])
+    assert capsys.readouterr().out == "ok\n"
+
+
+@pytest.mark.parametrize(("started_minutes_ago", "healthy"), [(60, True), (24 * 60, False)])
+def test_worker_health_counts_a_publish_in_progress_as_busy(
+    settings, monkeypatch, capsys, started_minutes_ago, healthy
+):
+    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
+    account_id = _unpolled_account(settings, minutes=90)
+    started = datetime.now(UTC) - timedelta(minutes=started_minutes_ago)
+    with sqlite3.connect(settings.database_path) as db:
+        db.execute(
+            "INSERT INTO posts (id, account_id, type, status, caption, ai_generated,"
+            " content_hash, created_at, updated_at)"
+            " VALUES ('p', ?, 'carousel', 'publishing', 'c', 0, 'h', 't', 't')",
+            (account_id,),
+        )
+        db.execute(
+            "INSERT INTO publish_attempts (id, post_id, number, started_at, result)"
+            " VALUES ('a', 'p', 1, ?, 'in_progress')",
+            (started.isoformat(),),
+        )
+
+    if healthy:
+        main(["worker-health"])
+        assert capsys.readouterr().out == "ok (publishing)\n"
+    else:  # older than any live attempt: the worker died in it
+        with pytest.raises(SystemExit, match="simulated_account"):
+            main(["worker-health"])

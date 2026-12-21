@@ -63,8 +63,8 @@ RECENT_MEDIA_TO_POLL = 50
 # webhook_silent: the webhook has delivered nothing for this long while polling found activity
 # from the same period.
 WEBHOOK_SILENCE = timedelta(hours=24)
-# worker-health: how long an account may go without a completed poll, or this many poll intervals
-# when that is longer.
+# worker-health: how long an account may go without a completed poll, or this many intervals (the
+# longer of the poll's and the worker's pass) when that is longer.
 POLL_STALE_AFTER = timedelta(minutes=30)
 POLL_STALE_INTERVALS = 5
 
@@ -100,14 +100,21 @@ class PollFailed(Exception):
     each failure on its own was only logged."""
 
 
-def stalled(
-    accounts: Iterable[Connection], now: datetime, poll_every: timedelta
-) -> list[Connection]:
+def _poll_broken(exc: Exception) -> bool:
+    """Whether a failure on one media or conversation says the poll itself is not working. One
+    that Instagram refuses for good (deleted, say, while a rule still names it) is that object's
+    problem, not the poll's."""
+    return not (isinstance(exc, Refused) and not exc.transient)
+
+
+def stalled(accounts: Iterable[Connection], now: datetime, interval: timedelta) -> list[Connection]:
     """The accounts the worker should be polling and has not completed a poll of for too long:
-    a hung worker, or polls that keep failing. Left out are the accounts not connected yet, the
-    ones whose credential no longer works and the ones with the kill switch on (which a
-    restricted account turns on by itself): each of those has its own status or incident."""
-    limit = max(POLL_STALE_AFTER, POLL_STALE_INTERVALS * poll_every)
+    a hung worker, or polls that keep failing. `interval` is how often a poll can come round,
+    the longer of the poll interval and the worker's pass interval. Left out are the accounts not
+    connected yet, the ones whose credential no longer works and the ones with the kill switch on
+    (which a restricted account turns on by itself): each of those has its own status or
+    incident."""
+    limit = max(POLL_STALE_AFTER, POLL_STALE_INTERVALS * interval)
     return [
         account
         for account in accounts
@@ -237,7 +244,7 @@ class ReplyTask:
             except _STOP_POLL:
                 raise
             except Exception as exc:
-                failed += 1
+                failed += _poll_broken(exc)
                 _log_failure("comments poll", exc, media_ref=media_ref)
         if media_refs and failed == len(media_refs):
             raise PollFailed(f"all {failed} media failed")
@@ -248,21 +255,23 @@ class ReplyTask:
             self.intake.comments(session, own, [(media_ref, c) for c in comments], now, Source.POLL)
 
     def poll_messages(self, sessions: sessionmaker, own: str, now: datetime) -> None:
-        read = failed = 0
-        for conversation in self.instagram.list_conversations(since=now - MESSAGING_WINDOW):
+        # A conversation already read counts as fine: otherwise one that keeps failing, once the
+        # others are skipped as read, would look like the whole poll failing.
+        conversations = self.instagram.list_conversations(since=now - MESSAGING_WINDOW)
+        failed = 0
+        for conversation in conversations:
             if self._read.get(conversation.id) == conversation.updated_at:
                 continue
-            read += 1
             try:
                 self._poll_conversation(sessions, own, now, conversation.id)
             except _STOP_POLL:
                 raise
             except Exception as exc:
-                failed += 1
+                failed += _poll_broken(exc)
                 _log_failure("messages poll", exc)
             else:
                 self._read[conversation.id] = conversation.updated_at
-        if read and failed == read:
+        if conversations and failed == len(conversations):
             raise PollFailed(f"all {failed} conversations failed")
 
     def _record_poll(self, sessions: sessionmaker, now: datetime) -> None:

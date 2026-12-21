@@ -192,9 +192,15 @@ kill_switch; both must be scheduled again. It also turns on by itself when Insta
 account as restricted, with an account_restricted incident holding Meta's code and subcode (its \
 `list_incidents`). Never turn it off on your own after that: ask a human to check the account \
 first. Turning it off closes that incident, and if Instagram refuses again both come back. Open \
-incidents (`list_incidents`) need a human; acknowledging one does not close it. After a \
+incidents (`list_incidents`) need a human; acknowledging one does not close it. \
+After a \
 restriction the API can keep answering while the account is limited, so calls that succeed prove \
 nothing: a human must check Account Status in the Instagram app.
+
+Replies polling: `get_account` replies_polled_at is the last completed poll of comments and \
+messages, minutes old while the worker runs; publishing a post holds it back while it lasts. Null \
+or hours old on a connected account with a working credential and the kill switch off means \
+replies have stopped: tell a human, since the worker needs checking on the server.
 
 Appearance: `get_appearance` shows the web interface's product name and the part of it in the \
 accent colour, its CSS, its icon, the CSS variables that can be overridden and warnings about \

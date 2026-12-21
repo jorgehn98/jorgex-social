@@ -1918,6 +1918,27 @@ def test_a_poll_where_one_media_failed_still_counts(ig, sessions, task, account_
     assert polled_at(sessions, account_id) == START
 
 
+def test_one_conversation_that_keeps_failing_does_not_fail_the_poll(
+    ig, sessions, task, clock, account_id
+):
+    ig.add_message(PERSON, "hola")
+    ig.add_message(OTHER_PERSON, "hola")
+    broken = ig.list_conversations()[0].id
+    list_messages = ig.list_messages
+
+    def odd(conversation_id):
+        if conversation_id == broken:
+            raise ValueError("could not parse")
+        return list_messages(conversation_id)
+
+    ig.list_messages = odd
+    task(sessions)
+    clock.advance(minutes=5)
+    task(sessions)  # the other conversation is skipped as read; only the broken one is tried
+
+    assert polled_at(sessions, account_id) == clock.now()
+
+
 def _all_comments_fail(ig):
     publish(ig)
     publish(ig)
@@ -1935,6 +1956,22 @@ def _instagram_down(ig):
         raise Unavailable("503")
 
     ig.list_media = down
+
+
+def test_a_media_instagram_refuses_does_not_fail_the_poll(
+    client, headers, ig, sessions, task, clock, account_id
+):
+    gone = publish(ig)
+    clock.advance(days=40)  # no recent media: the rule's media is the only one polled
+    make_rule(client, headers, media_ref=gone)
+
+    def deleted(media_id):
+        raise Refused("does not exist", code=100, subcode=33)
+
+    ig.list_comments = deleted
+    task(sessions)
+
+    assert polled_at(sessions, account_id) == clock.now()
 
 
 @pytest.mark.parametrize("breakage", [_all_comments_fail, _all_messages_fail, _instagram_down])
@@ -1981,7 +2018,7 @@ def test_an_account_is_stalled_when_its_polls_stop(fields, is_stalled):
     assert (stalled([account], START, timedelta(seconds=120)) == [account]) is is_stalled
 
 
-def test_a_long_poll_interval_widens_the_limit():
+def test_a_long_interval_widens_the_limit():
     account = _account(replies_polled_at=START - timedelta(minutes=45))
 
     assert stalled([account], START, timedelta(minutes=10)) == []
