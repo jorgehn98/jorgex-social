@@ -1707,7 +1707,7 @@ def test_rule_warnings(channel, media_ref, content, codes):
 def test_warnings_come_with_every_answer_and_block_nothing(client, headers):
     created = make_rule(client, headers, activate=False)
     rule_id = created["id"]
-    codes = ["public_on_every_post"]
+    codes = ["public_on_every_post", "every_post_without_expiry"]
 
     def answers():
         yield created
@@ -2023,3 +2023,132 @@ def test_a_long_interval_widens_the_limit():
 
     assert stalled([account], START, timedelta(minutes=10)) == []
     assert stalled([account], START, timedelta(minutes=5)) == [account]
+
+
+# Expiry
+
+
+def _patch(client, headers, rule_id, **fields):
+    return client.patch(f"/v1/rules/{rule_id}", json=fields, headers=headers)
+
+
+def _rule_now(client, headers, rule_id):
+    return client.get(f"/v1/rules/{rule_id}", headers=headers).json()
+
+
+@pytest.mark.parametrize("channel", ["comment", "message"])
+def test_an_expired_rule_stops_answering_and_is_deactivated(
+    client, headers, ig, sessions, task, clock, channel
+):
+    content = {"keywords": ["precio"], "private_replies": ["A", "B", "C"]}
+    end = START + timedelta(hours=1)
+    rule = make_rule(client, headers, channel, content, expires_at=end.isoformat())
+    media = publish(ig)
+
+    def write(person):
+        if channel == "comment":
+            ig.add_comment(media, "precio", author_id=person)
+        else:
+            ig.add_message(person, "precio")
+
+    write(PERSON)
+    task(sessions)
+    assert len(ig.sent) == 1
+
+    clock.advance(hours=1)  # exactly the end: the rule is still active when this poll reads
+    write(OTHER_PERSON)
+    task(sessions)
+
+    assert len(ig.sent) == 1
+    assert _rule_now(client, headers, rule["id"])["active"] is False
+    with sessions() as session:
+        entries = session.scalars(select(AuditEntry).where(AuditEntry.action == "rule.expired"))
+        assert [(e.object_id, e.account_id) for e in entries] == [
+            (rule["id"], session.get(Rule, rule["id"]).account_id)
+        ]
+
+
+def test_the_post_of_an_expired_rule_leaves_the_poll(client, headers, ig, sessions, task, clock):
+    old = publish(ig)
+    clock.advance(days=40)
+    end = clock.now() + timedelta(hours=1)
+    make_rule(client, headers, media_ref=old, expires_at=end.isoformat())
+    polled = []
+    list_comments = ig.list_comments
+    ig.list_comments = lambda media_id: polled.append(media_id) or list_comments(media_id)
+
+    task(sessions)
+    assert polled == [old]
+
+    clock.advance(hours=1)
+    task(sessions)
+    assert polled == [old]
+
+
+def test_an_expired_rule_answers_again_only_with_a_new_end_and_activated(client, headers, clock):
+    end = START + timedelta(hours=1)
+    rule_id = make_rule(client, headers, activate=False, expires_at=end.isoformat())["id"]
+    clock.advance(hours=2)
+
+    refused = client.post(f"/v1/rules/{rule_id}/activate", headers=headers)
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "invalid_state")
+
+    # Any other edit leaves the end alone, even when it has passed.
+    assert _patch(client, headers, rule_id, priority=5).json()["expires_at"] is not None
+    later = _patch(
+        client, headers, rule_id, expires_at=(clock.now() + timedelta(days=1)).isoformat()
+    ).json()
+    assert later["active"] is False
+    assert client.post(f"/v1/rules/{rule_id}/activate", headers=headers).json()["active"] is True
+    assert _patch(client, headers, rule_id, expires_at=None).json()["expires_at"] is None
+
+
+def test_a_new_end_does_not_revive_a_rule_the_worker_has_not_deactivated_yet(
+    client, headers, clock
+):
+    end = START + timedelta(hours=1)
+    rule_id = make_rule(client, headers, expires_at=end.isoformat())["id"]
+    clock.advance(hours=2)
+    assert _rule_now(client, headers, rule_id)["active"] is True
+
+    assert _patch(client, headers, rule_id, expires_at=None).json()["active"] is False
+
+
+def test_an_end_must_be_in_the_future_and_have_an_offset(client, headers):
+    rule_id = make_rule(client, headers, activate=False)["id"]
+    body = {"name": "price", "channel": "comment", "content": PRICE_RULE}
+
+    for past in (START, START - timedelta(days=1)):
+        for response in (
+            client.post(
+                "/v1/rules", json={**body, "expires_at": past.isoformat()}, headers=headers
+            ),
+            _patch(client, headers, rule_id, expires_at=past.isoformat()),
+        ):
+            assert response.status_code == 422
+            assert response.json()["detail"]["code"] == "in_the_past"
+    assert _patch(client, headers, rule_id, expires_at="2027-01-01T00:00:00").status_code == 422
+
+
+def test_a_rule_test_says_when_the_rule_has_expired(client, headers, clock):
+    end = START + timedelta(hours=1)
+    rule = make_rule(client, headers, expires_at=end.isoformat())
+    clock.advance(hours=2)  # not deactivated yet: the worker has not passed
+
+    def run(**fields):
+        body = {"channel": "comment", "text": "precio", **fields}
+        return client.post("/v1/rules/test", json=body, headers=headers).json()
+
+    assert run()["rule"] is None
+    assert "expired" in run(rule_id=rule["id"])["note"]
+
+
+def test_only_a_comment_rule_on_every_post_is_warned_for_having_no_end(client, headers):
+    def codes(**fields):
+        rule = make_rule(client, headers, content=PRIVATE_ONLY, activate=False, **fields)
+        return [w["code"] for w in rule["warnings"]]
+
+    assert codes() == ["every_post_without_expiry"]
+    assert codes(expires_at=(START + timedelta(days=1)).isoformat()) == []
+    assert codes(media_ref="m1") == []
+    assert codes(channel="message") == []

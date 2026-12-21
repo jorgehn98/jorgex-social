@@ -9,7 +9,7 @@
     <tr>
       <td class="num">{{ r.priority }}</td>
       <td>{{ r.name }}{% for w in r.warnings %}<p class="muted">{{ w.message }}</p>{% endfor %}</td>
-      <td>{% if r.archived_at %}{{ pill("archived", "draft") }}{% elif r.active %}{{ pill("active") }}{% else %}{{ pill("inactive", "draft") }}{% endif %}</td>
+      <td>{% if r.archived_at %}{{ pill("archived", "draft") }}{% elif r.active %}{{ pill("active") }}{% else %}{{ pill("inactive", "draft") }}{% endif %}{% if r.expires_at %}<p class="muted mono">expires {{ r.expires_at | when }}</p>{% endif %}</td>
       <td class="mono">{{ r.channel }}</td>
       <td class="mono">{% if r.waiting_for_post %}waiting for post {{ r.post_id }}{% else %}{{ r.media_ref or "every post" }}{% endif %}</td>
       <td>

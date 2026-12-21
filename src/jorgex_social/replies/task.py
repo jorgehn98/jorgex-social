@@ -46,7 +46,7 @@ from jorgex_social.replies.models import (
     Reason,
     Source,
 )
-from jorgex_social.replies.rules import active_rules
+from jorgex_social.replies.rules import active_rules, expire_rules
 
 log = logging.getLogger(__name__)
 
@@ -203,6 +203,7 @@ class ReplyTask:
         if not self._hold_sends:
             _isolated("delivery", self.deliver, sessions)
         if polling:
+            _isolated("rule expiry", self.expire_rules, sessions, now)
             _isolated("purge", self.purge, sessions, now)
             _isolated("webhook health", self.watch_webhook, sessions, now)
 
@@ -234,7 +235,9 @@ class ReplyTask:
             if now - m.timestamp < RECENT_MEDIA
         ]
         with sessions() as session:
-            named = {r.media_ref for r in active_rules(session, self.account_id, Channel.COMMENT)}
+            named = {
+                r.media_ref for r in active_rules(session, self.account_id, Channel.COMMENT, now)
+            }
         # One odd media never stops the others; a failure that affects every call stops the poll.
         media_refs = recent + sorted(named - {None} - set(recent))
         failed = 0
@@ -273,6 +276,10 @@ class ReplyTask:
                 self._read[conversation.id] = conversation.updated_at
         if conversations and failed == len(conversations):
             raise PollFailed(f"all {failed} conversations failed")
+
+    def expire_rules(self, sessions: sessionmaker, now: datetime) -> None:
+        with sessions() as session, session.begin():
+            expire_rules(session, self.account_id, now)
 
     def _record_poll(self, sessions: sessionmaker, now: datetime) -> None:
         with sessions() as session, session.begin():

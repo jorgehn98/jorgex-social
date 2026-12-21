@@ -77,6 +77,9 @@ class Rule(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
     archived_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # From this moment the rule matches nothing (replies/rules.py, active_rules), and the worker
+    # then deactivates it. Null: it answers until deactivated.
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     post: Mapped[Post | None] = relationship(viewonly=True)
     account: Mapped[Connection] = relationship(viewonly=True)

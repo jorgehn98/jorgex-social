@@ -149,7 +149,12 @@ while a human answers, and reaches their comments only when Instagram uses the s
 comment's author and a message's sender: seen matching in one test, not documented by Meta. Each \
 rule answers a person once per post. Replies go out at a limited pace per minute, so a pending \
 one may simply be waiting; public replies expire 24 hours after the comment and have their own, \
-lower hourly cap. A sent delivery means Instagram accepted the reply, not that it was delivered.
+lower hourly cap. A sent delivery means Instagram accepted the reply, not that it was delivered. \
+A rule can have an expires_at: from then on it matches nothing and the worker deactivates it \
+(rule.expired in the audit log). Give one to every rule made for a campaign; a comment rule on \
+every post without one has the warning every_post_without_expiry, since it also answers on posts \
+published later. Each active rule tied to a post keeps that post in the comment poll, so a \
+forgotten one costs Instagram calls until it expires or is deactivated.
 
 A rule for a post that is not out yet: `create_post`, `create_rule` with its post_id, \
 `activate_rule`, `schedule_post`, in that order, and nothing else is needed. Until the post is \
@@ -681,7 +686,7 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         and sends nothing. Opt-out words are not applied: a direct message that is exactly one of
         them fires no rule, whatever this says. With the rule_id of a rule waiting for its post, it
         shows what the rule would match once bound and a note says it is waiting; otherwise
-        waiting rules fire nothing."""
+        waiting rules fire nothing. Expired rules are treated the same way."""
         body = {"channel": channel, "text": text, "media_ref": media_ref, "rule_id": rule_id}
         return call(
             "POST", "/v1/rules/test", json_body={k: v for k, v in body.items() if v is not None}
@@ -706,11 +711,20 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         priority: Annotated[
             int | None, Field(description="Lower is tried first; default 100.")
         ] = None,
+        expires_at: Annotated[
+            str | None,
+            Field(
+                description="When the rule stops answering, ISO 8601 with offset, in the future. "
+                "The worker then deactivates it. Omit for no end."
+            ),
+        ] = None,
     ) -> str:
         """Create an inactive rule. It answers nothing until activate_rule. public_replies needs
         at least 5 variants and private_replies at least 3, that differ in more than case,
         accents or spacing, or none at all: this service's own floor, not a Meta rule. The answer's
-        warnings list what automation users report as risky; they block nothing."""
+        warnings list what automation users report as risky; they block nothing. Give a rule for
+        one campaign an expires_at, above all one on every post, which otherwise also answers on
+        posts published later."""
         body = {
             "name": name,
             "channel": channel,
@@ -718,6 +732,7 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
             "media_ref": media_ref,
             "post_id": post_id,
             "priority": priority,
+            "expires_at": expires_at,
         }
         return call("POST", "/v1/rules", json_body={k: v for k, v in body.items() if v is not None})
 
@@ -738,10 +753,15 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
             ),
         ] = None,
         priority: int | None = None,
+        expires_at: Annotated[
+            str | None,
+            Field(description="A new end, ISO 8601 with offset, in the future; as in create_rule."),
+        ] = None,
         clear: Annotated[
-            list[Literal["media_ref"]] | None,
+            list[Literal["media_ref", "expires_at"]] | None,
             Field(
-                description="media_ref: apply the rule to every post, ending any link to a post."
+                description="media_ref: apply the rule to every post, ending any link to a post. "
+                "expires_at: the rule has no end."
             ),
         ] = None,
     ) -> str:
@@ -751,13 +771,15 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         spacing, or none at all: this service's own floor, not a Meta rule. A rule stored with fewer
         keeps answering, but any edit, even of its name alone, gets that same refusal until
         content fixes it. The answer's warnings list what automation users report as risky; they
-        block nothing."""
+        block nothing. A rule deactivated because it expired stays inactive: give it a later
+        expires_at, or clear it, and activate_rule again."""
         given = {
             "name": name,
             "content": content,
             "media_ref": media_ref,
             "post_id": post_id,
             "priority": priority,
+            "expires_at": expires_at,
         }
         given = {k: v for k, v in given.items() if v is not None}
         both = sorted(set(clear or []) & set(given))
@@ -770,7 +792,8 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         """Start answering with this rule on the real account, unless the service runs in
         simulation. Only comments and messages written from now on fire it. A rule with warnings
         activates all the same; read them first. A rule waiting for its post can be activated, and
-        starts answering when the post is published."""
+        starts answering when the post is published. A rule past its expires_at is refused with
+        invalid_state: set a later one, or clear it, first."""
         return call("POST", "/v1/rules/{}/activate", rule_id)
 
     def deactivate_rule(rule_id: RuleId) -> str:
