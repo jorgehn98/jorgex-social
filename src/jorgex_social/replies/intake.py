@@ -93,7 +93,7 @@ class Intake:
         if not others:
             return
         known = self._known(session, self.account_id, Channel.COMMENT, [c.id for _, c in others])
-        rules = active_rules(session, self.account_id, Channel.COMMENT)
+        rules = active_rules(session, self.account_id, Channel.COMMENT, now)
         for media_ref, comment in others:
             if comment.id in known:
                 continue
@@ -149,7 +149,7 @@ class Intake:
                 )
             )
         )
-        rules = active_rules(session, self.account_id, Channel.MESSAGE)
+        rules = active_rules(session, self.account_id, Channel.MESSAGE, now)
         for message in theirs:
             if message.id in known:
                 continue

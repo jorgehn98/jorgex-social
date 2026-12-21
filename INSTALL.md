@@ -629,7 +629,16 @@ Too many automatic replies can get an Instagram account restricted, so they are 
   fixed.
 - Rules get `warnings` in the API, the MCP and the web interface: public replies on every post, a link
   in a comment's first private message, or a variant with no letter or digit. These are reported by
-  automation users, not published by Meta, so a rule with warnings can still be activated.
+  automation users, not published by Meta, so a rule with warnings can still be activated. A comment
+  rule on every post without `expires_at` also gets one, since it answers on posts published later.
+- A rule can have `expires_at`, a future time: from then on it matches nothing, and the worker
+  deactivates it on its next poll (`rule.expired` in the audit log). Replies already queued are
+  still sent, and a comment or message the service reads after the end gets none, even if it was
+  written before. To extend it, set a later
+  `expires_at`, or `null` for no end, and activate it again; activating a rule past its
+  `expires_at` is refused. Each active rule tied to a post keeps that post in the comment poll,
+  one or more Instagram calls every poll, so ending campaign rules also saves calls against
+  Meta's limit.
 - At most 50 posts are published in any 24 hours per account, the lower of the two figures Meta's
   page gives. Over that, the next due post fails as `daily_limit` without calling Instagram, and can
   be scheduled again. Only posts published by this service count; Meta's own count, with the ones

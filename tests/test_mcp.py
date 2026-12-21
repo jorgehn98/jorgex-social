@@ -377,6 +377,28 @@ async def test_rule_tools_tie_a_rule_to_a_post(app, transport):
         assert (named["post_id"], named["media_ref"]) == (None, "m1")
 
 
+async def test_a_rule_can_be_given_an_end_and_lose_it(app, transport):
+    server = server_for(app, transport, rules="write")
+    content = {"keywords": ["price"], "private_replies": ["A", "B", "C"]}
+
+    async with Client(server) as client:
+        _, rule = await call(
+            client,
+            "create_rule",
+            name="p",
+            channel="comment",
+            content=content,
+            expires_at="2999-01-01T00:00:00+02:00",
+        )
+        assert rule["expires_at"].startswith("2998-12-31T22:00:00")
+        _, moved = await call(
+            client, "update_rule", rule_id=rule["id"], expires_at="2999-06-01T00:00:00Z"
+        )
+        assert moved["expires_at"].startswith("2999-06-01T00:00:00")
+        _, endless = await call(client, "update_rule", rule_id=rule["id"], clear=["expires_at"])
+        assert endless["expires_at"] is None
+
+
 async def test_api_errors_come_back_as_they_are(app, transport):
     server = server_for(app, transport, posts="read")
 

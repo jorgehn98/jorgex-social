@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -58,6 +58,8 @@ class RuleIn(BaseModel):
     post_id: PostId = None
     priority: int = Field(100, ge=0, le=1_000_000)
     content: RuleContent
+    # Past it the rule matches nothing and the worker deactivates it. Must be in the future.
+    expires_at: AwareDatetime | None = None
 
 
 class RulePatch(BaseModel):
@@ -68,6 +70,8 @@ class RulePatch(BaseModel):
     post_id: PostId = None
     priority: int | None = Field(None, ge=0, le=1_000_000)
     content: RuleContent | None = None
+    # null: no end.
+    expires_at: AwareDatetime | None = None
 
 
 class RuleOut(BaseModel):
@@ -88,6 +92,7 @@ class RuleOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     archived_at: datetime | None
+    expires_at: datetime | None
 
     @computed_field
     @property
@@ -109,6 +114,20 @@ class RuleOut(BaseModel):
                     "code": "post_not_going_out",
                     "message": f"The post is {self.post_status}: this rule answers nothing until "
                     "the post is published or the rule is changed.",
+                }
+            )
+        every_post = self.media_ref is None and self.post_id is None
+        if (
+            self.channel == Channel.COMMENT
+            and every_post
+            and self.expires_at is None
+            and self.archived_at is None
+        ):
+            found.append(
+                {
+                    "code": "every_post_without_expiry",
+                    "message": "The rule answers on every post, including those published later, "
+                    "until it is deactivated: set expires_at if it belongs to one campaign.",
                 }
             )
         # Not for a story: setting media_ref could not help, and post_is_a_story already says so.
@@ -154,6 +173,12 @@ def _rule(session: Session, account_id: str | None, rule_id: str) -> Rule:
     return rule
 
 
+def _expiry(expires_at: datetime | None, now: datetime) -> datetime | None:
+    if expires_at is not None and expires_at <= now:
+        raise _error(422, "in_the_past", "expires_at is in the past.")
+    return expires_at and expires_at.astimezone(UTC)
+
+
 def _not_archived(rule: Rule) -> None:
     if rule.archived_at is not None:
         raise _error(409, "invalid_state", "The rule is archived.")
@@ -169,12 +194,14 @@ def create_rule(body: RuleIn, request: Request, session: SessionDep, account: Ac
     Meta rule. `warnings` lists what
     automation users report as risky; it blocks nothing. A comment rule can name a post of this
     service instead of a `media_ref`: with `post_id` it waits, answering nothing, until the post
-    is published, and then answers on it alone."""
+    is published, and then answers on it alone. With `expires_at`, a future time, the rule matches
+    nothing from then on and the worker deactivates it."""
     _check(body.channel, body.media_ref, body.content, body.post_id)
     media_ref = body.media_ref
     if body.post_id is not None:
         media_ref = _media_of_post(session, account, body.post_id)
     now = request.app.state.clock.now()
+    expires_at = _expiry(body.expires_at, now)
     rule = Rule(
         account_id=account,
         name=body.name,
@@ -186,6 +213,7 @@ def create_rule(body: RuleIn, request: Request, session: SessionDep, account: Ac
         content=body.content.model_dump(),
         created_at=now,
         updated_at=now,
+        expires_at=expires_at,
     )
     session.add(rule)
     session.flush()
@@ -233,9 +261,14 @@ def update_rule(
     all: this service's own floor, not a Meta rule.
     A rule stored with fewer keeps answering, but any edit, even of its name alone, gets that same
     refusal until `content` fixes it. `warnings` lists what automation users report as risky; it
-    blocks nothing."""
+    blocks nothing. `expires_at` sets a future end and null removes it; a rule deactivated on
+    expiry stays inactive until activated again."""
     rule = _rule(session, account, rule_id)
     _not_archived(rule)
+    now = request.app.state.clock.now()
+    # Before the edit, as the worker would on its next poll: a new end must not bring back to life
+    # a rule that had already expired.
+    rules.expire_rules(session, rule.account_id, now)
     fields = body.model_fields_set
     for required in ("name", "priority", "content", "post_id"):
         if required in fields and getattr(body, required) is None:
@@ -253,8 +286,10 @@ def update_rule(
         rule.priority = body.priority
     if rescoped:
         rule.media_ref, rule.post_id = media_ref, body.post_id
+    if "expires_at" in fields:
+        rule.expires_at = _expiry(body.expires_at, now)
     rule.content = content.model_dump()
-    rule.updated_at = request.app.state.clock.now()
+    rule.updated_at = now
     return rule
 
 
@@ -262,11 +297,14 @@ def update_rule(
 def activate_rule(rule_id: str, request: Request, session: SessionDep, account: Account):
     """Start answering. Only comments and messages written from now on fire the rule. A rule
     with `warnings` activates all the same, and so does one waiting for its post, which starts
-    answering once the post is published."""
+    answering once the post is published. A rule past its `expires_at` is refused: set a later
+    one, or none, first."""
     rule = _rule(session, account, rule_id)
     _not_archived(rule)
+    now = request.app.state.clock.now()
+    if rule.expires_at is not None and rule.expires_at <= now:
+        raise _error(409, "invalid_state", "The rule has expired; set a later expires_at first.")
     if not rule.active:
-        now = request.app.state.clock.now()
         rule.active, rule.activated_at, rule.updated_at = True, now, now
     return rule
 
@@ -309,18 +347,20 @@ class RuleTestOut(BaseModel):
 
 
 @router.post("/rules/test", response_model=RuleTestOut, dependencies=RulesRead)
-def test_rules(body: RuleTestIn, session: SessionDep, account: Account):
+def test_rules(body: RuleTestIn, request: Request, session: SessionDep, account: Account):
     """Which rule a sample text would fire and what it could answer. Stores nothing and calls
     nothing on Instagram. Opt-out words are not applied: a direct message that is exactly one of
     them fires no rule, whatever this says. A rule named by `rule_id` that is waiting for its post
     shows what it would match once bound, with a `note` saying it is waiting; without `rule_id`,
-    waiting rules fire nothing, as in the worker."""
+    waiting rules fire nothing, as in the worker. Neither do expired ones; named by `rule_id`, an
+    expired rule shows what it would match, with a `note` saying it has expired."""
+    now = request.app.state.clock.now()
     if body.rule_id is not None:
         candidates = [_rule(session, account, body.rule_id)]
         if candidates[0].channel != body.channel:
             raise _error(422, "invalid_value", "The rule is for another channel.")
     else:
-        candidates = rules.active_rules(session, account, body.channel)
+        candidates = rules.active_rules(session, account, body.channel, now)
     note = None
     if body.rule_id is not None and candidates[0].waiting_for_post:
         waiting = candidates[0]
@@ -336,6 +376,10 @@ def test_rules(body: RuleTestIn, session: SessionDep, account: Account):
         needed = candidates[0].media_ref
         if needed is not None and needed != body.media_ref:
             note = f"The rule only applies to comments on media {needed}; pass that media_ref."
+    expired_at = body.rule_id is not None and candidates[0].expires_at
+    if expired_at and expired_at <= now:
+        expired = f"The rule expired at {expired_at.isoformat()} and answers nothing."
+        note = f"{expired} {note}" if note else expired
     return RuleTestOut(
         rule=RuleOut.model_validate(rule, from_attributes=True) if rule else None,
         public_replies=content.get("public_replies", []),

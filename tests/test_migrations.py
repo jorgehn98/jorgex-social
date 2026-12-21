@@ -716,3 +716,26 @@ def test_downgrading_gives_the_account_column_back(settings):
         for table in ("api_tokens", "oauth_grants"):
             assert "account_id" not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_downgrading_rule_expiry_stops_the_rules_that_had_an_end(settings):
+    config = alembic_config(settings)
+    command.upgrade(config, "head")
+    with sqlite3.connect(settings.database_path) as db:
+        db.execute(
+            "INSERT INTO connections (id, network, external_account_id, username, status)"
+            " VALUES ('c', 'instagram', '1784', 'account', 'ok')"
+        )
+        db.executemany(
+            "INSERT INTO rules (id, account_id, name, channel, priority, active, content,"
+            " created_at, updated_at, expires_at)"
+            " VALUES (?, 'c', 'r', 'comment', 1, 1, '{}', 't', 't', ?)",
+            [("ends", "2027-01-01T00:00:00.000000+00:00"), ("endless", None)],
+        )
+
+    command.downgrade(config, "0019")
+
+    # Without the column it would answer past its end.
+    with sqlite3.connect(settings.database_path) as db:
+        rows = db.execute("SELECT id, active FROM rules ORDER BY id").fetchall()
+    assert rows == [("endless", 1), ("ends", 0)]

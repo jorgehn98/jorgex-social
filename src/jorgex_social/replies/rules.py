@@ -18,7 +18,7 @@ from pydantic import (
     StringConstraints,
     model_validator,
 )
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from jorgex_social.account import audit
@@ -173,8 +173,11 @@ def matches(content: dict, text: str) -> bool:
     return not any(_hit(mode, normalized, normalize(k)) for k in content.get("exclude", []))
 
 
-def active_rules(session: Session, account_id: str | None, channel: Channel) -> list[Rule]:
-    """In the order they are tried: lower priority first, then the oldest."""
+def active_rules(
+    session: Session, account_id: str | None, channel: Channel, now: datetime
+) -> list[Rule]:
+    """In the order they are tried: lower priority first, then the oldest. A rule past its
+    `expires_at` is left out from that moment, before the worker gets to deactivate it."""
     return list(
         session.scalars(
             select(Rule)
@@ -183,10 +186,32 @@ def active_rules(session: Session, account_id: str | None, channel: Channel) -> 
                 Rule.channel == channel,
                 Rule.active.is_(True),
                 Rule.archived_at.is_(None),
+                or_(Rule.expires_at.is_(None), Rule.expires_at > now),
             )
             .order_by(Rule.priority, Rule.created_at, Rule.id)
         )
     )
+
+
+def expire_rules(session: Session, account_id: str, now: datetime) -> None:
+    """Deactivates the account's active rules past their `expires_at`, so they show as inactive.
+    Replies already queued are still sent, as after any deactivation."""
+    expired = session.scalars(
+        select(Rule).where(
+            Rule.account_id == account_id, Rule.active.is_(True), Rule.expires_at <= now
+        )
+    ).all()
+    for rule in expired:
+        rule.active, rule.updated_at = False, now
+        audit.record(
+            session,
+            now,
+            "rule.expired",
+            account_id=account_id,
+            object_type="rule",
+            object_id=rule.id,
+            detail={"expires_at": rule.expires_at.isoformat()},
+        )
 
 
 def first_match(
@@ -234,9 +259,15 @@ def bind_to_published(session: Session, post: Post, now: datetime) -> None:
             detail={"post_id": post.id, "media_ref": post.external_ref},
         )
     # Only what a bound rule could answer: no active rule, or older than all their activations,
-    # and reading it again could only fire some other rule.
+    # and reading it again could only fire some other rule. An expired one answers nothing, even
+    # if the worker has not deactivated it yet.
     floors = [
-        r.activated_at for r in waiting if r.active and r.archived_at is None and r.activated_at
+        r.activated_at
+        for r in waiting
+        if r.active
+        and r.archived_at is None
+        and r.activated_at
+        and (r.expires_at is None or r.expires_at > now)
     ]
     if not floors:
         return

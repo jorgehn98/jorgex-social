@@ -305,7 +305,7 @@ def _pause_for_echoes(
     return paused
 
 
-def _account(request: Request, external_id: str, notification: Notification, now: datetime) -> bool:
+def _account(request: Request, external_id: str, notification: Notification) -> bool:
     """Handles one account's part of a notification in its own transaction: its intake, its
     pauses, its webhook health. False when no connection answers to `external_id`.
 
@@ -321,6 +321,9 @@ def _account(request: Request, external_id: str, notification: Notification, now
             if connection is None:
                 return False
             account_id = connection.id
+            # Read here, with the write lock held: the accounts before this one, or the wait for
+            # the lock, may have outlasted a rule's expires_at.
+            now = state.clock.now()
             # What the account's webhook delivered for real: a notification with nothing usable
             # says nothing about whether the webhook works for it.
             if notification.useful:
@@ -378,7 +381,7 @@ def _process(request: Request, payload: Any) -> None:
     failures: list[Exception] = []
     for external_id, notification in parsed.accounts.items():
         try:
-            known = _account(request, external_id, notification, now)
+            known = _account(request, external_id, notification)
         except Exception as exc:
             failures.append(exc)
             continue
