@@ -378,6 +378,8 @@ def test_refusal_checks_the_container_before_failing(api, task, sessions, ig):
         100,
         2207001,
     )
+    # A failed post can be retried, so it is still checked against the catalog.
+    assert [w["code"] for w in post["warnings"]] == ["duration_unchecked"]
     assert published(ig) == []
 
 
@@ -719,6 +721,9 @@ def test_files_are_purged_seven_days_after_publishing_unless_still_in_use(
     with sessions() as session:
         assert session.get(Media, only_published).deleted_at is not None
         assert session.get(Media, shared).deleted_at is None
+    # A published post is no longer checked against the catalog: its purged file is not an error.
+    assert api.get(other_id)["status"] == "published"
+    assert api.get(other_id)["errors"] == []
 
 
 def test_published_stories_get_snapshots_during_their_first_day(
