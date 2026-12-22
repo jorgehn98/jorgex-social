@@ -406,6 +406,21 @@ def test_refresh_errors_never_carry_the_token_or_the_url(response, error):
     assert "refresh_access_token" not in str(caught.value)
 
 
+@pytest.mark.parametrize("code", [-1, 1, 2])
+def test_a_refresh_refused_with_a_server_fault_code_is_still_a_refusal(code):
+    """No write is in doubt, and connecting accepts a token too young to renew only if refused."""
+    answer = {"error": {"message": f"too young {TOKEN}", "code": code, "error_subcode": 7}}
+    ig, _ = client((400, answer), (500, answer))
+
+    with pytest.raises(Refused) as caught:
+        ig.refresh_token()
+    assert (caught.value.code, caught.value.subcode) == (code, 7)
+    assert TOKEN not in str(caught.value)
+
+    with pytest.raises(Unavailable):
+        ig.refresh_token()
+
+
 def test_a_credential_source_is_asked_on_every_call():
     credentials = iter([("first-not-real", "1784"), ("second-not-real", "2048")])
     transport = StubTransport((200, {"id": "1"}), (200, {"id": "2"}))

@@ -415,6 +415,10 @@ class InstagramClient:
             raise Unavailable("Instagram token refresh: connection error") from None
         if status >= 400:
             error = _error(status, raw)
+            if status < 500 and isinstance(error, Unavailable):
+                # A server fault leaves a write in doubt; here nothing was written, and `connect`
+                # accepts a token Meta refuses to renew because it is under 24 hours old.
+                error = Refused(str(error), code=error.code, subcode=error.subcode)
             error.args = (str(error).replace(token, "[redacted]"),)
             raise error
         try:

@@ -755,7 +755,7 @@ the account if the numbers do not fit.
 Compose stops the old worker before it replaces `api`, so the new version migrates with no worker
 running, and starts the new worker once `api` is healthy again. On stop, the worker finishes the
 publication in progress before exiting, so an upgrade or `docker compose down` can take up to
-15 minutes while one is running.
+20 minutes while one is running.
 
 To roll back, check out the previous version and run the same command; if its migrations are
 incompatible with the newer database, restore the backup as well. You are responsible for keeping

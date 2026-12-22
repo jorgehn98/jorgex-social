@@ -63,9 +63,10 @@ services:
       start_period: 5m
       retries: 3
     # On SIGTERM the worker finishes the attempt in progress before exiting. A single post (one
-    # container, its processing wait and the publish call) fits in this window; a kill mid-attempt
-    # is recovered when the worker starts again (it resolves its predecessor's unfinished attempt).
-    stop_grace_period: 15m
+    # container with its retries, its processing wait and the publish call: about 17 minutes at
+    # worst) fits in this window; a kill mid-attempt is recovered when the worker starts again (it
+    # resolves its predecessor's unfinished attempt).
+    stop_grace_period: 20m
 
 volumes:
   data:

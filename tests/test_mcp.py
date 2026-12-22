@@ -765,6 +765,7 @@ def assert_fits_and_keeps_the_safety_rules(guide, tools):
         "may not be",
         "you may settle it yourself only when all of this is true",
         "fetched_at later than the attempt's started_at",
+        "With several attempts, take the first one that has the last one's container_ref",
         "exactly one media with a timestamp after that started_at and the post's product_type and "
         "media_type (image: FEED and IMAGE; carousel: FEED and CAROUSEL_ALBUM; reel: REELS and "
         "VIDEO)",

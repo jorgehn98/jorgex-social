@@ -527,7 +527,7 @@ def schedule_post(
     is allowed. It goes out late, up to two hours, when the worker was busy; past that, or past the
     grace window with the worker down or the kill switch on, it fails as `missed_schedule`."""
     if body.scheduled_for < request.app.state.clock.now():
-        raise _error(422, "in_the_past", "scheduled_for is in the past; use publish-now.")
+        raise _error(422, "in_the_past", "scheduled_for is in the past; give a future time.")
     post = _post(session, account, post_id)
     return _schedule(request, session, account, post, body.scheduled_for, body.expected_hash)
 

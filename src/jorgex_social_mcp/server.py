@@ -126,7 +126,8 @@ Replies: `create_rule` makes an inactive rule, `test_rules` shows what it would 
 with its post_id, `activate_rule`, `schedule_post`, in that order. `list_deliveries` shows what \
 was sent or why not.
 
-Open incidents (`list_incidents`) need a human: report them.
+Open incidents (`list_incidents`) need a human: report them. publish_failed only says which posts \
+failed: `get_post` says what each one asks of you.
 
 Lists are newest first unless said otherwise. Pass limit explicitly and page with offset until a \
 page comes back shorter than limit; tools without offset say how to page.
@@ -245,12 +246,15 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         - failed: see failure, and schedule it again once its cause is fixed. To change it, create a
           new post.
         - outcome_unknown: the service cannot tell whether Instagram published the post and keeps
-          checking; after an hour it opens a publish_unresolved incident. Never schedule it again to
-          retry: it could publish twice. See resolve_post.
+          checking: it looks for the post in the account's listing and, after five minutes, may
+          publish the same container again, once. After an hour it opens a publish_unresolved
+          incident. Never schedule it again to retry: it could publish twice. See resolve_post.
 
         Some values of failure:
-        - missed_schedule: it was not published within the grace window after its time (kill switch
-          on, service down). Schedule it again.
+        - missed_schedule: its time passed by more than the grace window with the worker down, the
+          kill switch on or the credential unreadable, or by more than two hours for any reason. A
+          post delayed only because the worker was busy goes out up to two hours late. Schedule it
+          again.
         - daily_limit: 50 posts were already published in the last 24 hours, so it failed without
           reaching Instagram. Schedule it again for later.
         - kill_switch: its containers were being made when the kill switch turned on. Schedule it
@@ -464,6 +468,8 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
 
         published: you may settle it yourself only when all of this is true:
         - list_instagram_media has a fetched_at later than the attempt's started_at (in get_post).
+          With several attempts, take the first one that has the last one's container_ref: the
+          service may have tried that container twice, and the live post can be from the first try.
         - It has exactly one media with a timestamp after that started_at and the post's
           product_type and media_type (image: FEED and IMAGE; carousel: FEED and CAROUSEL_ALBUM;
           reel: REELS and VIDEO).
@@ -547,6 +553,8 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         stays open until the kill switch is turned off.
 
         publish_unresolved: a post has been in outcome_unknown for an hour; see resolve_post.
+        publish_failed: the account has failed posts, listed in post_ids; get_post says why each one
+        failed. It closes on the worker's next pass once every one is scheduled again or deleted.
         account_restricted: Instagram reported the account as restricted, with Meta's code and
         subcode; see set_kill_switch.
         """
@@ -572,8 +580,8 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         incident_id: Annotated[str, Field(description="Incident id, from list_incidents.")],
     ) -> str:
         """Mark one of this account's incidents as seen. It stays open until its cause is gone, or
-        for account_restricted until the kill switch is turned off. Another account's incident
-        answers not_found."""
+        for account_restricted until the kill switch is turned off. A new failed post clears the
+        acknowledgement of publish_failed. Another account's incident answers not_found."""
         return call("POST", "/v1/account/incidents/{}/acknowledge", incident_id)
 
     def set_kill_switch(enabled: bool) -> str:
@@ -588,10 +596,10 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
 
         On: the service stops writing to the network for that account (no publishing, no replies);
         scheduled posts stay scheduled and replies due meanwhile are skipped for good. Off: due
-        posts publish and active rules answer again on the real account, unless the service runs in
-        simulation. Posts past their grace window fail as missed_schedule, and a post whose
-        containers were being made when it turned on fails with failure kill_switch; both must be
-        scheduled again.
+        posts publish, an outcome_unknown post under two hours late may get its one retry, and
+        active rules answer again on the real account, unless the service runs in simulation. Posts
+        past their grace window fail as missed_schedule, and a post whose containers were being made
+        when it turned on fails with failure kill_switch; both must be scheduled again.
         """
         return call("PUT", "/v1/account/kill-switch", json_body={"enabled": enabled})
 
