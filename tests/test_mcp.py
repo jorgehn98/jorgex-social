@@ -761,10 +761,13 @@ def assert_fits_and_keeps_the_safety_rules(guide, tools):
     description = " ".join(resolve.description.split())
     for sentence in (
         "not_published: never without a human checking the account in Instagram first.",
-        "Absence from list_instagram_media proves nothing: stories are never listed",
+        "Absence from list_instagram_media proves nothing: stories are never listed, trial reels "
+        "may not be",
         "you may settle it yourself only when all of this is true",
         "fetched_at later than the attempt's started_at",
-        "exactly one media with a timestamp after that started_at",
+        "exactly one media with a timestamp after that started_at and the post's product_type and "
+        "media_type (image: FEED and IMAGE; carousel: FEED and CAROUSEL_ALBUM; reel: REELS and "
+        "VIDEO)",
         "The operator did not publish by hand in that window",
     ):
         assert sentence in description

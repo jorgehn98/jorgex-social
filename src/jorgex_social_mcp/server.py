@@ -390,14 +390,15 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         ],
         expected_hash: ExpectedHash = None,
     ) -> str:
-        """Schedule a draft, scheduled or failed post for a future time (a past one is refused with
-        in_the_past; use publish_now). At that time the service publishes it to the real account,
-        unless it runs in simulation. The post must pass the catalog. Editing it later returns it to
-        draft.
+        """Schedule a draft, scheduled or failed post for a future time. At that time the service
+        publishes it to the real account, unless it runs in simulation. The post must pass the
+        catalog. Editing it later returns it to draft.
 
         Always pass expected_hash. Never retry blindly after an error or no answer: check the post
         with get_post first.
 
+        - in_the_past: give a corrected future time. publish_now is only for a post the operator
+          wants published right now, never the way around a wrong date.
         - content_changed: the post changed since you reviewed it; read it again and review the new
           content_hash.
         - invalid_post: it fails the catalog; see errors.
@@ -444,8 +445,8 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         outcome: Annotated[
             Literal["published", "not_published"],
             Field(
-                description="published, or not_published: only after a human checked the account "
-                "in Instagram."
+                description="not_published: only after a human checked the account in Instagram. "
+                "published: when the conditions in this tool's description are met."
             ),
         ],
         media_ref: Annotated[
