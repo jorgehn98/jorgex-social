@@ -45,10 +45,8 @@ TOOL_THREADS = 8
 LOCAL_ONLY = {"upload_media"}
 # The file is on the agent's machine, so it goes there straight to a one-use URL.
 REMOTE_UPLOAD = (
-    "`create_upload_url` for each file, then send it from your machine: "
-    "`curl --data-binary @/absolute/path/photo.jpg '<url>'`, with no token. The JSON answer's id "
-    "is the media id. One URL per file, valid ten minutes; too_many_upload_urls means use the "
-    "ones you have or wait."
+    "`create_upload_url` for each file, then send it from your machine to that URL, as the tool "
+    "describes; the JSON answer's id is the media id."
 )
 LOOPBACK_HOSTS = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
 LOOPBACK_ORIGINS = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
@@ -60,7 +58,10 @@ def remote_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], Any
         machine (up to max_bytes). Send the file as the raw body of a POST, for example
         `curl --data-binary @/absolute/path/photo.jpg '<url>'`; the answer is the stored media,
         whose id goes in create_post or update_post. The URL is the only credential: send no
-        token with it, and do not share it."""
+        token with it, and do not share it.
+
+        too_many_upload_urls: use the ones you have or wait. too_large: the file is over the
+        catalog's max_bytes. unsupported_media_type: it is not JPEG, MP4 or MOV."""
         try:
             return json.dumps(api.request("POST", "/v1/upload-urls"))
         except ApiError as exc:

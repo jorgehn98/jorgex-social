@@ -44,6 +44,9 @@ WRITE_RULES = {
 EVENTS = {"list_events", "list_deliveries", "list_conversations"}
 # In the server instructions, a backticked identifier is always a tool name.
 TOOL_REFERENCE = re.compile(r"`([a-z_]+)`")
+# Where Claude Code cuts server instructions, and the description of a tool that loads upfront:
+# https://code.claude.com/docs/en/mcp
+DESCRIPTION_LIMIT = 4096
 
 
 @pytest.fixture
@@ -708,12 +711,10 @@ async def test_set_appearance_cannot_write_css(app, transport):
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
         refused = await call(client, "set_appearance", name="Acme", css="a { display: none; }")
         after = await call(client, "get_appearance")
-        guide = client.instructions
 
     assert "css" not in tools["set_appearance"].input_schema["properties"]
     description = " ".join(tools["set_appearance"].description.split())
     assert "only editable by the operator in Settings" in description
-    assert "only editable by the operator in Settings" in guide
     assert "belongs to the installation" in description
     assert refused[0] == "error"
     assert refused[1]["code"] == "invalid_appearance"
@@ -731,6 +732,88 @@ async def test_the_guide_says_what_belongs_to_the_installation(app, transport):
         return " ".join(tools[name].description.split())
 
     assert "The installation may serve several of the operator's own accounts" in guide
-    assert "The appearance is the installation's" in guide
+    assert "belongs to the installation" in description("set_appearance")
     assert "belongs to the installation" in description("get_appearance")
     assert "belongs to the installation" in description("get_catalog")
+
+
+def assert_fits_and_keeps_the_safety_rules(guide, tools):
+    """Claude Code cuts longer texts, and the agent never sees what comes after the cut."""
+    assert len(guide) < DESCRIPTION_LIMIT
+    too_long = {
+        t.name: len(t.description) for t in tools if len(t.description) >= DESCRIPTION_LIMIT
+    }
+    assert too_long == {}
+
+    # What cannot be undone comes before anything else the guide explains.
+    rules = guide[: guide.index("Start with `get_token`")]
+    for sentence in (
+        "Never schedule it again to retry: it could publish twice.",
+        "Never resolve not_published without a human checking the account in Instagram",
+        "Always pass expected_hash",
+        "Never retry `publish_now` or `schedule_post` blindly",
+        "Never turn it off with `set_kill_switch` on your own",
+        "Never `resume_conversation` a paused_forever conversation unless a human asks",
+    ):
+        assert sentence in rules
+
+    resolve = next(t for t in tools if t.name == "resolve_post")
+    description = " ".join(resolve.description.split())
+    for sentence in (
+        "not_published: never without a human checking the account in Instagram first.",
+        "Absence from list_instagram_media proves nothing: stories are never listed",
+        "you may settle it yourself only when all of this is true",
+        "fetched_at later than the attempt's started_at",
+        "exactly one media with a timestamp after that started_at",
+        "The operator did not publish by hand in that window",
+    ):
+        assert sentence in description
+    hints = resolve.annotations
+    assert (hints.destructive_hint, hints.open_world_hint) == (True, True)
+
+
+async def test_the_guide_and_descriptions_fit_and_keep_the_safety_rules(app, transport):
+    async with Client(server_for(app, transport, **ALL_WRITE)) as client:
+        tools = (await client.list_tools()).tools
+        assert_fits_and_keeps_the_safety_rules(client.instructions, tools)
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments", "unknown", "accepted"),
+    [
+        ("publish_now", {"post_id": "p1", "content_hash": "h"}, "content_hash", "expected_hash"),
+        (
+            "create_rule",
+            {
+                "name": "p",
+                "channel": "comment",
+                "content": {"keywords": ["price"], "private_replies": ["A", "B", "C"]},
+                "media_id": "m1",
+            },
+            "media_id",
+            "media_ref",
+        ),
+        ("get_account", {"account": "other"}, "account", "none"),
+    ],
+)
+async def test_an_argument_the_tool_does_not_declare_is_refused(
+    app, transport, name, arguments, unknown, accepted
+):
+    async with Client(server_for(app, transport, **ALL_WRITE)) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        calls_before = len(transport.calls)
+        outcome, error = await call(client, name, **arguments)
+
+    assert (outcome, error["code"]) == ("error", "invalid_value")
+    refused, _, accepts = error["message"].partition(f"{name} accepts: ")
+    assert unknown in refused and accepted in accepts
+    assert len(transport.calls) == calls_before
+    assert tools[name].input_schema["additionalProperties"] is False
+
+
+async def test_an_unknown_tool_gets_the_sdks_own_error(app, transport):
+    async with Client(server_for(app, transport, posts="read")) as client:
+        result = await client.call_tool("publish_everything", {"post_id": "p1"})
+
+    assert result.is_error
+    assert result.content[0].text == "Unknown tool: publish_everything"
