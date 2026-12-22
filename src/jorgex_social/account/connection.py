@@ -193,8 +193,8 @@ def mark_unreadable(sessions: sessionmaker, account_id: str, now: datetime) -> N
 
 class ConnectionTask:
     """Worker task: checks one account's connection at most once an hour (renewing the credential
-    when due) and keeps that account's incidents in step with what it finds. Watching for publish
-    outcomes left unresolved needs no network, so it runs on every pass.
+    when due) and keeps that account's incidents in step with what it finds. Watching for failed
+    posts and publish outcomes left unresolved needs no network, so it runs on every pass.
 
     One task per account: the error counter and the time of the last check are the account's, and
     a failure here reaches neither another account nor the loop (worker.AccountTasks)."""
@@ -221,6 +221,7 @@ class ConnectionTask:
     def __call__(self, sessions: sessionmaker) -> None:
         now = self.clock.now()
         self.watch_unresolved(sessions, now)
+        self.watch_failed(sessions, now)
         if self._last_check and now - self._last_check < CHECK_EVERY:
             return
         self._last_check = now
@@ -371,6 +372,25 @@ class ConnectionTask:
                 session,
                 self.account_id,
                 IncidentType.PUBLISH_UNRESOLVED,
+                bool(post_ids),
+                now,
+                {"post_ids": list(post_ids)},
+            )
+
+    def watch_failed(self, sessions: sessionmaker, now: datetime) -> None:
+        """Failed posts do not go out until someone schedules them again."""
+        with sessions() as session, session.begin():
+            if session.get(Connection, self.account_id) is None:
+                return
+            post_ids = session.scalars(
+                select(Post.id)
+                .where(Post.account_id == self.account_id, Post.status == PostStatus.FAILED)
+                .order_by(Post.id)
+            ).all()
+            incidents.sync(
+                session,
+                self.account_id,
+                IncidentType.PUBLISH_FAILED,
                 bool(post_ids),
                 now,
                 {"post_ids": list(post_ids)},

@@ -253,6 +253,10 @@ def list_incidents(
 ):
     """Newest first. `open=true` lists the ones whose cause is still there.
 
+    `publish_failed` lists in its detail the account's failed posts and closes once each one is
+    scheduled again or deleted; a new failure clears its acknowledgement. `publish_unresolved` lists
+    the posts whose outcome has been unknown for over an hour: they may be live, so a person checks
+    the account before they are resolved.
     Only this account's, and never the installation's own: `sign_in_password_accepted` means
     sign-ins with the right password kept failing on the code, so the password may have leaked,
     and it belongs to the operator, who sees it in the web interface. If it was not them, they

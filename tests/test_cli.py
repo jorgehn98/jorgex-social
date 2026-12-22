@@ -15,11 +15,13 @@ from jorgex_social.cli import main, worker_tasks
 from jorgex_social.clock import ManualClock
 from jorgex_social.config import Settings
 from jorgex_social.db import make_engine, make_sessionmaker
-from jorgex_social.instagram import network_for
+from jorgex_social.instagram import Clients, network_for
+from jorgex_social.instagram.errors import CredentialUnavailable
 from jorgex_social.instagram.fake import FakeInstagram
 from jorgex_social.instagram.types import Renewal
 from jorgex_social.oauth.models import OAuthClient, OAuthGrant
 from jorgex_social.publishing.models import Post
+from jorgex_social.publishing.worker import PublishTask
 from jorgex_social.replies.task import ReplyTask
 
 START = datetime(2026, 10, 29, 12, tzinfo=UTC)
@@ -402,6 +404,42 @@ def test_the_worker_hands_the_opt_out_words_to_the_reply_task(settings, monkeypa
     accounts(sessions)
 
     assert seen["opt_out_words"] == ("halt", "enough")
+
+
+def test_the_publish_task_knows_since_when_its_account_was_not_worked_on(settings, monkeypatch):
+    """The worker's start, however long the pass before it takes; or the last time its client could
+    not be built, since its posts were held by the credential and not by a busy worker."""
+    started = []
+
+    class Recording(PublishTask):
+        def __init__(self, *args, **kwargs):
+            started.append(kwargs["started_at"])
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr("jorgex_social.cli.PublishTask", Recording)
+    sessions = make_sessionmaker(make_engine(settings))
+    with sessions() as session, session.begin():
+        scope.current_account(session, network_for(settings))
+
+    clock = ManualClock(START)
+    _, accounts = worker_tasks(settings, clock, sessions, None)
+    clock.advance(minutes=40)
+    accounts(sessions)
+    assert started == [START]
+
+    _, accounts = worker_tasks(settings, clock, sessions, None)
+
+    def unreadable(self, connection):
+        raise CredentialUnavailable("does not decrypt")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(Clients, "__call__", unreadable)
+        clock.advance(minutes=40)
+        accounts(sessions)
+        failed_at = clock.now()
+    clock.advance(seconds=10)
+    accounts(sessions)
+    assert started == [START, failed_at]
 
 
 def test_the_worker_only_builds_tasks_for_connected_accounts_in_real_mode(settings, monkeypatch):

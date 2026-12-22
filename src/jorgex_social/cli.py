@@ -6,7 +6,7 @@ import logging
 import signal
 import sys
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta
 from importlib import resources
 
 import uvicorn
@@ -281,6 +281,10 @@ def worker_tasks(
     network = network_for(settings)
     public_url = settings.public_url or (SIMULATED_PUBLIC_URL if settings.simulation else None)
     clients = Clients(settings, clock, key)
+    started_at = clock.now()
+    # When each account's tasks were last tried: while its client cannot be built its posts wait as
+    # they do with an unreadable credential, and that is not the worker being busy.
+    tried_at: dict[str, datetime] = {}
 
     def accounts(sessions: sessionmaker) -> list[Connection]:
         """In simulation every row of the network is a fake account, connected or not yet; in real
@@ -290,6 +294,8 @@ def worker_tasks(
             return scope.accounts_of(session, network, connected_only=not settings.simulation)
 
     def tasks_for(account: Connection) -> list[worker.Task]:
+        since = tried_at.get(account.id, started_at)
+        tried_at[account.id] = clock.now()
         instagram = clients(account)
         return [
             PublishTask(
@@ -299,6 +305,7 @@ def worker_tasks(
                 public_url,
                 account_id=account.id,
                 grace=timedelta(minutes=settings.publish_grace_minutes),
+                started_at=since,
             ),
             SnapshotTask(instagram, clock, account_id=account.id),
             ConnectionTask(instagram, clock, key, account_id=account.id),

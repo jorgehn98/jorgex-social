@@ -57,7 +57,9 @@ class Settings:
     # Public HTTPS base URL of this service. Instagram downloads media from it, so publishing for
     # real needs it; simulation does not.
     public_url: str | None = None
-    # A scheduled post found later than this (the worker was down) fails instead of going out late.
+    # A scheduled post found later than this fails instead of going out late, when the worker was
+    # down or stopped by the kill switch. While it was only busy, the limit is publishing.worker's
+    # MAX_LATE.
     publish_grace_minutes: int = 30
     # 32 random bytes that encrypt the stored Instagram credential. `migrate` creates it; keep it
     # out of the database backups, or a stolen backup carries everything needed to read the token.

@@ -18,7 +18,7 @@ from jorgex_social.account.models import ChannelIncident, Connection
 from jorgex_social.api import create_app
 from jorgex_social.clock import ManualClock
 from jorgex_social.instagram import Clients
-from jorgex_social.instagram.errors import AccountRestricted, CredentialUnavailable
+from jorgex_social.instagram.errors import AccountRestricted, CredentialUnavailable, Refused
 from jorgex_social.instagram.fake import FakeInstagram
 from jorgex_social.instagram.types import ContainerKind, ContainerRequest
 from jorgex_social.publishing.models import Post
@@ -89,15 +89,20 @@ def headers_for(sessions, account_id, **grants) -> dict:
     return {"Authorization": f"Bearer {secret}"}
 
 
-def due_post(client, headers, caption="A post") -> str:
-    """A post the worker finds due now, made through the API as any client would."""
+def due_post(client, headers, caption="A post", when=None) -> str:
+    """A post the worker finds due now (or at `when`), made through the API as any client would."""
     media = client.post(
         "/v1/media", content=JPEG, headers={**headers, "Content-Type": "image/jpeg"}
     ).json()["id"]
     post = client.post(
         "/v1/posts", json={"type": "image", "caption": caption, "items": [media]}, headers=headers
     ).json()["id"]
-    assert client.post(f"/v1/posts/{post}/publish-now", json={}, headers=headers).status_code == 200
+    if when is None:
+        response = client.post(f"/v1/posts/{post}/publish-now", json={}, headers=headers)
+    else:
+        body = {"scheduled_for": when.isoformat()}
+        response = client.post(f"/v1/posts/{post}/schedule", json=body, headers=headers)
+    assert response.status_code == 200, response.text
     return post
 
 
@@ -126,6 +131,7 @@ def publish_task(clock, settings, fakes, connection) -> PublishTask:
         settings.media_dir,
         PUBLIC,
         account_id=connection.id,
+        started_at=START,
         sleep=lambda seconds: clock.advance(seconds=seconds),
     )
 
@@ -290,6 +296,45 @@ def test_an_account_whose_client_cannot_be_built_is_reported_as_unreadable(
     assert rows_by_account(sessions)[accounts[FIRST]].status == "ok"
     assert (accounts[FIRST], "credential_unreadable") not in incidents(sessions)
     assert post_status(sessions, first_post) == "published"
+
+
+@pytest.mark.parametrize("first_pass", [True, False])
+def test_a_long_pass_of_one_account_loses_no_post(
+    client, sessions, settings, clock, accounts, fakes, first_pass
+):
+    """The worker was busy, not down: what came due meanwhile, on either account, goes out late."""
+    runner = account_tasks(clock, settings, fakes)
+    if not first_pass:
+        runner(sessions)
+    first = headers_for(sessions, accounts[FIRST])
+    second = headers_for(sessions, accounts[SECOND])
+    slow = due_post(client, first, "Slow")
+    soon = START + timedelta(minutes=5)
+    waiting = [due_post(client, first, "Own", soon), due_post(client, second, "Other", soon)]
+    original = fakes[FIRST].create_container
+
+    def slow_once(request):
+        fakes[FIRST].create_container = original
+        clock.advance(minutes=50)
+        return original(request)
+
+    fakes[FIRST].create_container = slow_once
+    runner(sessions)
+    runner(sessions)
+
+    assert [post_status(sessions, p) for p in (slow, *waiting)] == ["published"] * 3
+
+
+def test_failed_posts_open_an_incident_on_their_own_account(
+    client, sessions, settings, clock, accounts, fakes
+):
+    due_post(client, headers_for(sessions, accounts[FIRST]))
+    due_post(client, headers_for(sessions, accounts[SECOND]))
+    fakes[FIRST].fail_next("create_container", Refused("bad", code=100))
+
+    account_tasks(clock, settings, fakes)(sessions)
+
+    assert incidents(sessions) == [(accounts[FIRST], "publish_failed")]
 
 
 def test_a_new_account_is_picked_up_on_a_later_pass_without_a_restart(

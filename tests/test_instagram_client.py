@@ -141,6 +141,11 @@ def test_container_params(request_, params):
         ((400, {"error": {"message": "too many", "code": 4}}), RateLimited),
         ((429, {"error": {"message": "slow down"}}), RateLimited),
         ((400, {"error": {"message": "bad", "code": 100, "error_subcode": 33}}), Refused),
+        # Meta's own faults, with a status that says otherwise.
+        ((400, {"error": {"message": "try again", "code": -1}}), Unavailable),
+        ((400, {"error": {"message": "unknown", "code": 1, "error_subcode": 99}}), Unavailable),
+        ((403, {"error": {"message": "service", "code": 2}}), Unavailable),
+        ((429, {"error": {"message": "slow down", "code": 2}}), RateLimited),
     ],
 )
 def test_error_classification(response, error):
@@ -227,6 +232,19 @@ def test_refusal_keeps_meta_codes():
         ig.publish("1")
 
     assert (caught.value.code, caught.value.subcode, caught.value.transient) == (100, 33, True)
+
+
+@pytest.mark.parametrize(
+    ("code", "subcode", "transient"),
+    [(24, 2207008, True), (-2, 2207003, True), (24, 2207006, False), (1, 2207057, False)],
+)
+def test_refusals_meta_says_to_try_again_are_transient(code, subcode, transient):
+    ig, _ = client((400, {"error": {"message": "no", "code": code, "error_subcode": subcode}}))
+
+    with pytest.raises(Refused) as caught:
+        ig.publish("1")
+
+    assert caught.value.transient is transient
 
 
 def test_unavailable_is_not_a_refusal():

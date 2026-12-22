@@ -524,7 +524,8 @@ def schedule_post(
     post_id: str, body: ScheduleIn, request: Request, session: SessionDep, account: Account
 ):
     """Publish at `scheduled_for` (ISO 8601 with offset). Rescheduling a scheduled or failed post
-    is allowed."""
+    is allowed. It goes out late, up to two hours, when the worker was busy; past that, or past the
+    grace window with the worker down or the kill switch on, it fails as `missed_schedule`."""
     if body.scheduled_for < request.app.state.clock.now():
         raise _error(422, "in_the_past", "scheduled_for is in the past; use publish-now.")
     post = _post(session, account, post_id)

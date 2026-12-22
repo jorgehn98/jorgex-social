@@ -11,6 +11,22 @@ from jorgex_social.account.models import ChannelIncident, IncidentType
 log = logging.getLogger(__name__)
 
 
+def _current(session: Session, account_id: str | None, type_: IncidentType) -> ChannelIncident:
+    """The open incident of that cause, or None."""
+    of_the_account = (
+        ChannelIncident.account_id.is_(None)
+        if account_id is None
+        else ChannelIncident.account_id == account_id
+    )
+    return session.scalar(
+        select(ChannelIncident).where(
+            of_the_account,
+            ChannelIncident.type == type_,
+            ChannelIncident.closed_at.is_(None),
+        )
+    )
+
+
 def _sync(
     session: Session,
     account_id: str | None,
@@ -19,18 +35,7 @@ def _sync(
     now: datetime,
     detail: dict[str, Any] | None = None,
 ) -> None:
-    of_the_account = (
-        ChannelIncident.account_id.is_(None)
-        if account_id is None
-        else ChannelIncident.account_id == account_id
-    )
-    current = session.scalar(
-        select(ChannelIncident).where(
-            of_the_account,
-            ChannelIncident.type == type_,
-            ChannelIncident.closed_at.is_(None),
-        )
-    )
+    current = _current(session, account_id, type_)
     if active and current is None:
         current = ChannelIncident(account_id=account_id, type=type_, opened_at=now, detail=detail)
         session.add(current)
@@ -74,6 +79,14 @@ def sync(
     (the operator's sign-ins) go through `sync_operator`, so a caller without an account cannot
     file a domain incident as the operator's by omission."""
     _sync(session, account_id, type_, active, now, detail)
+
+
+def unacknowledge(session: Session, account_id: str, type_: IncidentType) -> None:
+    """The cause happened again while its incident was open: whoever had seen it has not seen
+    this. Nothing happens when none is open."""
+    current = _current(session, account_id, type_)
+    if current is not None:
+        current.acknowledged_at = None
 
 
 def sync_operator(

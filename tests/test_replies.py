@@ -1401,6 +1401,30 @@ def test_a_reply_that_may_have_gone_out_counts_as_answered(client, headers, ig, 
     ]
 
 
+@pytest.mark.parametrize("code", [-1, 1, 2])
+def test_a_server_fault_with_a_4xx_status_counts_as_answered(
+    client, headers, ig, sessions, task, code
+):
+    """Instagram may have delivered the reply, so the person does not get a second one."""
+    body = json.dumps({"error": {"message": "try again", "code": code}}).encode()
+    real = InstagramClient("t", ACCOUNT_ID, transport=lambda *_: (400, body))
+    make_rule(client, headers, content=PRIVATE_ONLY)
+    media = publish(ig)
+    ig.add_comment(media, "precio", author_id=PERSON)
+    original, ig.reply_private = ig.reply_private, real.reply_private
+    task(sessions)
+    ig.reply_private = original
+
+    ig.add_comment(media, "precio", author_id=PERSON)
+    task(sessions)
+
+    assert ig.sent == []
+    assert sorted((d.status, d.reason) for d in deliveries(sessions)) == [
+        ("failed", "unknown"),
+        ("skipped", "already_answered"),
+    ]
+
+
 def test_a_second_rule_still_answers_the_same_person_on_the_same_post(
     client, headers, ig, sessions, task
 ):

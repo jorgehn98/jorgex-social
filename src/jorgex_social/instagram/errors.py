@@ -12,8 +12,8 @@ class InstagramError(Exception):
 class Refused(InstagramError):
     """Instagram answered and said no (4xx), so a write should not have happened.
 
-    Before retrying a publish after any error, still check the container status: only
-    PUBLISHED proves it went live, and that check is cheap.
+    `media_publish` is the exception: after a transient refusal or a restriction the post can be
+    live, and the container can keep reading FINISHED (publishing.worker decides).
     """
 
     def __init__(self, message: str, *, transient: bool = False, **kwargs) -> None:
@@ -41,4 +41,5 @@ class CredentialUnavailable(InstagramError):
 
 
 class Unavailable(InstagramError):
-    """No usable answer: 5xx, timeout or lost connection. A write may or may not have happened."""
+    """No usable answer: 5xx, a server fault under any status, timeout or lost connection. A write
+    may or may not have happened."""

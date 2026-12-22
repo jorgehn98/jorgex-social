@@ -568,6 +568,27 @@ to that person's comments, but only when Instagram uses the same id for a commen
 message's sender: seen matching in one test on an account with Instagram login, not documented by
 Meta.
 
+## When a post does not go out on time
+
+- **Late.** The worker does one thing at a time, so a long video can hold back the next posts. One
+  that was only waiting its turn goes out up to two hours late. One whose time passed more than
+  `JORGEX_SOCIAL_PUBLISH_GRACE_MINUTES` (30) ago with the worker down, the kill switch on or the
+  credential unreadable is not published: it fails as `missed_schedule`, as does anything over two
+  hours late.
+- **Passing errors.** Before the publish call nothing can be live, so a timeout or a temporary error
+  from Instagram is tried again within the same attempt.
+- **Failed.** While an account has `failed` posts its incident `publish_failed` stays open, with
+  their ids. Schedule each one again or delete it and the incident closes on the worker's next pass.
+  A new failure clears the acknowledgement of an open incident. After an upgrade, posts that failed
+  long ago open it too.
+- **`outcome_unknown`.** Instagram can answer the publish call with an error and publish anyway. The
+  service then looks for the post in the account's listing, and after five minutes publishes the
+  same container again, once, if the switch is off and the post is not over two hours late. If
+  nothing proves the outcome the post stays `outcome_unknown`, never `failed`, and after an hour the
+  incident `publish_unresolved` opens. Look at the account in the Instagram app before settling it
+  with `POST /v1/posts/{id}/resolve`: `not_published` on a post that is live leads to publishing it
+  twice.
+
 ## Preparing a post and its rule together
 
 A rule can be ready before its post has a media id, so a scheduled post needs nobody watching it:
