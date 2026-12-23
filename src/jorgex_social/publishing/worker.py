@@ -82,6 +82,7 @@ _PER_CONTAINER = (
     + POLL_INTERVAL
 )
 LONGEST_ATTEMPT = (MAX_CAROUSEL_ITEMS + 1) * _PER_CONTAINER + 2 * _CALL
+LONGEST_SINGLE_ATTEMPT = _PER_CONTAINER + 2 * _CALL  # anything but a carousel
 # An attempt still in progress after this long belongs to a worker that died mid-way. It must
 # exceed LONGEST_ATTEMPT, or a live attempt could be taken for dead and published twice.
 STALE_ATTEMPT = LONGEST_ATTEMPT + timedelta(minutes=15)
@@ -167,6 +168,11 @@ def _passing(exc: InstagramError) -> bool:
     return isinstance(exc, Unavailable) or (isinstance(exc, Refused) and exc.transient)
 
 
+def _caption(text: str | None) -> str:
+    """A caption as it is compared: Instagram can give it back with other line endings."""
+    return (text or "").replace("\r\n", "\n").strip()
+
+
 class ContainerFailed(Exception):
     def __init__(self, failure: str) -> None:
         super().__init__(failure)
@@ -206,7 +212,8 @@ class _Window:
             return None
         first = next(a for a in tried if a.container_ref == tried[-1].container_ref)
         # A dead attempt is closed when it is found, which can be long after it ended.
-        ended_at = min(tried[-1].ended_at, tried[-1].started_at + LONGEST_ATTEMPT)
+        longest = LONGEST_ATTEMPT if post.type == PostType.CAROUSEL else LONGEST_SINGLE_ATTEMPT
+        ended_at = min(tried[-1].ended_at, tried[-1].started_at + longest)
         end = ended_at + LISTING_WAIT
         if post.published_at is not None:
             end = min(end, post.published_at + PROOF_SLACK)
@@ -226,6 +233,10 @@ class _Pending:
     type: PostType
     caption: str
 
+    @property
+    def key(self) -> tuple[str, bool]:
+        return self.attempt_id, self.published
+
     @classmethod
     def of(cls, post: Post, attempt: PublishAttempt) -> _Pending:
         return cls(
@@ -236,7 +247,7 @@ class _Pending:
             window=_Window.of(post),
             since=post.published_at or attempt.ended_at,
             type=PostType(post.type),
-            caption=post.caption.strip(),
+            caption=_caption(post.caption),
         )
 
 
@@ -274,8 +285,9 @@ class PublishTask:
         # Attempts this task started. Any still in progress when it resolves was cut short by an
         # unexpected exception.
         self._own: set[str] = set()
-        # When to ask again about each unresolved attempt.
-        self._next_check: dict[str, datetime] = {}
+        # When to ask again about each unresolved attempt, and apart, once its post is confirmed
+        # without an id, when to look for it.
+        self._next_check: dict[tuple[str, bool], datetime] = {}
 
     def __call__(self, sessions: sessionmaker) -> None:
         if not self.public_base_url:
@@ -696,14 +708,17 @@ class PublishTask:
             pending += [_Pending.of(p, p.attempts[-1]) for p in unnamed if _Window.of(p)]
         self._own.clear()  # none is in progress any more
         self._next_check = {
-            item.attempt_id: self._next_check.get(item.attempt_id, now) for item in pending
+            item.key: self._next_check.get(
+                item.key, item.since + MIN_CHECK_GAP if item.published else now
+            )
+            for item in pending
         }
         for item in pending:
             now = self.clock.now()
-            if now < self._next_check[item.attempt_id]:
+            if now < self._next_check[item.key]:
                 continue
             gap = min(max(MIN_CHECK_GAP, (now - item.since) / 10), MAX_CHECK_GAP)
-            self._next_check[item.attempt_id] = now + gap
+            self._next_check[item.key] = now + gap
             self._resolve_one(sessions, item)
 
     def _resolve_one(self, sessions: sessionmaker, pending: _Pending) -> None:
@@ -728,7 +743,6 @@ class PublishTask:
             self._settle(
                 sessions, pending.attempt_id, Resolution.PUBLISHED, PostStatus.PUBLISHED, found
             )
-            self._next_check[pending.attempt_id] = self.clock.now() + MIN_CHECK_GAP
         elif in_doubt:
             return
         elif status == ContainerStatus.ERROR:
@@ -816,7 +830,7 @@ class PublishTask:
             rivals = [
                 window
                 for p in alike
-                if p.caption.strip() == pending.caption and (window := _Window.of(p))
+                if _caption(p.caption) == pending.caption and (window := _Window.of(p))
             ]
         doubts = [
             m
@@ -829,7 +843,7 @@ class PublishTask:
         ]
         proven = (
             len(doubts) == 1
-            and (doubts[0].caption or "").strip() == pending.caption
+            and _caption(doubts[0].caption) == pending.caption
             and doubts[0].timestamp in pending.window
             and not any(doubts[0].timestamp in window for window in rivals)
         )

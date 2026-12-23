@@ -546,15 +546,52 @@ def test_a_delayed_retry_sees_the_piece_published_by_hand(
     )
 
 
+def with_unix_line_endings(ig):
+    """Instagram gives captions back with their line endings changed."""
+    listing = ig.list_media
+    ig.list_media = lambda max_items=None: [
+        replace(m, caption=m.caption.replace("\r\n", "\n")) for m in listing(max_items)
+    ]
+
+
+def test_line_endings_do_not_hide_a_live_post(api, task, sessions, ig, publishes):
+    ig.live_reads_finished = True
+    with_unix_line_endings(ig)
+    post_id = api.post(caption="One\r\nTwo")
+    api.publish_now(post_id)
+    ig.fail_next("publish", Unavailable("lost"), after=True)
+
+    task(sessions)
+
+    [live] = published(ig)
+    assert (api.get(post_id)["status"], api.get(post_id)["external_ref"]) == ("published", live.id)
+    assert len(publishes) == 1
+
+
+def test_line_endings_do_not_tell_two_posts_apart(api, task, sessions, ig, clock):
+    with_unix_line_endings(ig)
+    lost, live = api.post(caption="One\nTwo"), api.post(caption="One\r\nTwo")
+    api.publish_now(lost)
+    clock.advance(seconds=1)
+    api.publish_now(live)
+    ig.fail_next("publish", Unavailable("never acted"))
+    ig.fail_next("publish", Unavailable("live"), after=True)
+
+    task(sessions)
+
+    assert (api.get(lost)["status"], api.get(lost)["external_ref"]) == ("outcome_unknown", None)
+    assert (api.get(live)["status"], api.get(live)["external_ref"]) == ("published", None)
+
+
 def test_a_live_post_whose_caption_comes_back_changed_is_not_published_again(
     api, task, sessions, ig, clock, publishes
 ):
     ig.live_reads_finished = True
     listing = ig.list_media
     ig.list_media = lambda max_items=None: [
-        replace(m, caption=m.caption.replace("\r\n", "\n")) for m in listing(max_items)
+        replace(m, caption=m.caption.replace("  ", " ")) for m in listing(max_items)
     ]
-    post_id = api.post(caption="One\r\nTwo")
+    post_id = api.post(caption="One  two")
     api.publish_now(post_id)
     ig.fail_next("publish", Unavailable("lost"), after=True)
 
@@ -600,6 +637,64 @@ def test_a_media_published_while_the_worker_was_dead_is_not_the_post(
         "outcome_unknown",
         None,
     )
+
+
+def test_a_dead_reel_is_not_given_what_was_published_an_hour_later(
+    api, task, restart, sessions, ig, clock
+):
+    """One container never takes that long, however long a carousel can."""
+    post_id = api.post(caption="Same")
+    api.publish_now(post_id)
+    ig.fail_next("publish", RuntimeError("worker killed"))
+    with pytest.raises(RuntimeError):
+        task(sessions)
+    clock.advance(hours=1)
+    publish_by_hand(ig, "Same")
+    clock.advance(minutes=30)
+
+    work(restart(), sessions, clock, minutes=5)
+
+    assert (api.get(post_id)["status"], api.get(post_id)["external_ref"]) == (
+        "outcome_unknown",
+        None,
+    )
+
+
+def test_a_long_carousel_cut_short_after_going_live_gets_its_id(api, task, sessions, ig, clock):
+    ig.video_processing = timedelta(minutes=9)
+    items = [api.upload(MP4 + bytes([i]), "video/mp4") for i in range(5)]
+    post_id = api.post("carousel", "Five", items)
+    api.publish_now(post_id)
+    ig.fail_next("publish", RuntimeError("bug"), after=True)
+    with pytest.raises(RuntimeError):
+        task(sessions)
+
+    task(sessions)
+
+    [live] = published(ig)
+    assert live.timestamp - START > timedelta(minutes=40)
+    assert api.get(post_id)["external_ref"] == live.id
+
+
+def test_a_post_a_person_confirms_after_hours_in_doubt_still_gets_its_id(
+    api, client, headers, task, sessions, ig, clock
+):
+    ig.live_reads_finished = True
+    listing = ig.list_media
+    ig.list_media = lambda max_items=None: []
+    post_id = api.post()
+    api.publish_now(post_id)
+    ig.fail_next("publish", Unavailable("lost"), after=True)
+    task(sessions)
+    work(task, sessions, clock, minutes=240, every=5)
+    task(sessions)
+    assert resolve(client, headers, post_id, "published").json()["external_ref"] is None
+
+    ig.list_media = listing
+    work(task, sessions, clock, minutes=2)
+
+    [live] = published(ig)
+    assert api.get(post_id)["external_ref"] == live.id
 
 
 def test_a_media_published_after_the_confirmation_is_not_the_post(api, task, sessions, ig, clock):
