@@ -496,8 +496,13 @@ def test_one_answer_is_enough_to_settle_a_live_post(api, task, sessions, ig, ope
     assert post["external_ref"] == (live.id if operation == "container_status" else None)
 
 
-def test_nothing_is_published_again_without_a_listing_to_look_at(
-    api, task, sessions, ig, clock, publishes
+@pytest.mark.parametrize(
+    "answer",
+    [(503, b""), (200, b""), (200, b'{"data": [], "paging": {"next": "n"}}')],
+    ids=["down", "empty body", "more pages and no cursor"],
+)
+def test_nothing_is_published_again_without_a_whole_listing_to_look_at(
+    api, task, sessions, ig, clock, publishes, answer
 ):
     ig.live_reads_finished = True
     post_id = api.post()
@@ -505,10 +510,7 @@ def test_nothing_is_published_again_without_a_listing_to_look_at(
     ig.fail_next("publish", Unavailable("lost"), after=True)
     listing = ig.list_media
 
-    def down(max_items=None):
-        raise Unavailable("down")
-
-    ig.list_media = down
+    ig.list_media = InstagramClient("t", "1", transport=lambda *_: answer).list_media
     task(sessions)
     work(task, sessions, clock, minutes=10)
     assert api.get(post_id)["status"] == "outcome_unknown"

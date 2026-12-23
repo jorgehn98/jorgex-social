@@ -7,6 +7,7 @@ from jorgex_social.access.tokens import create_token
 from jorgex_social.account import scope
 from jorgex_social.account.models import ChannelIncident, Connection
 from jorgex_social.clock import ManualClock
+from jorgex_social.instagram.client import InstagramClient
 from jorgex_social.instagram.errors import (
     AccountRestricted,
     AuthError,
@@ -508,3 +509,22 @@ def test_a_missing_caption_is_only_its_own_accounts(
         (account_id, False, {"post_ids": [post_id]}),
         (other_id, True, {"post_ids": [other_post]}),
     ]
+
+
+@pytest.mark.parametrize("answer", [b"", b'{"data": [], "paging": {"next": "n"}}'])
+def test_an_incomplete_listing_keeps_the_missing_caption_incident_and_its_acknowledgement(
+    sessions, ig, clock, bare_post, sweep, account_id, answer
+):
+    post_id, _ = bare_post()
+    sweep()
+    acknowledge(sessions, clock.now())
+    listing = ig.list_media
+
+    ig.list_media = InstagramClient("t", "1", transport=lambda *_: (200, answer)).list_media
+    sweep()
+    ig.list_media = listing
+    sweep()
+
+    # The same incident all along: closing it would have opened a second one, not acknowledged.
+    assert caption_incidents(sessions) == [(account_id, True, {"post_ids": [post_id]})]
+    assert acknowledged(sessions)
