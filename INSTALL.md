@@ -70,10 +70,11 @@ does not restart it for that, so point your container monitoring at it. While a 
 published the worker counts as busy, not hung, since publishing holds every account's polls. A long
 rate limit from Meta, or a credential revoked since its last hourly check, stops the polls too and
 fails it as well; the message shows the account's status and when its connection was last checked.
-So does a missing permission: a poll does not count when Instagram refuses, with code 10 or 200 to
-299, to read the comments of every post or the messages of every conversation it looks at. If the
-status is `ok` and the connection was checked recently, look for that in the worker's log and connect
-the account again with a token that has all the permissions.
+So does a missing permission: Instagram refuses with code 10 or 200 to 299, and the poll reads no
+comments or no conversation at all. If the status is `ok` and the connection was checked recently, see
+in the worker's log what was refused before you connect the account again with a token that has all
+the permissions. If it is a single conversation, it may be something of that person's, and it passes
+once the conversation has been quiet for 24 hours.
 Accounts whose credential no longer works or whose kill switch is on are left out: their status and
 incidents already say so. The same time is `replies_polled_at` in `GET /v1/account`.
 A fresh install runs in simulation mode: a fake Instagram with synthetic data, and no call ever

@@ -103,7 +103,7 @@ def _isolated(what: str, step: Callable[..., None], *args) -> bool:
 
 
 class PollFailed(Exception):
-    """Every media or every conversation of a poll failed: the poll read nothing, even though
+    """A poll read no media, or no conversation, and not only because they are gone, even though
     each failure on its own was only logged."""
 
 
@@ -198,10 +198,11 @@ class ReplyTask:
         now = self.clock.now()
         polling = self._last_poll is None or now - self._last_poll >= self.poll_every
         if polling:
+            # First: if the database fails here, what is held stays held and the next pass polls.
+            own = self._own_account(sessions)
             self._last_poll = now
             self._hold_sends = False
             self._held_kinds.clear()
-            own = self._own_account(sessions)
             if own is None:
                 log.warning("no connected account yet; not polling comments or messages")
             else:
@@ -256,17 +257,19 @@ class ReplyTask:
             }
         # One odd media never stops the others; a failure that affects every call stops the poll.
         media_refs = recent + sorted(named - {None} - set(recent))
-        failed = 0
+        broken = read = 0
         for media_ref in media_refs:
             try:
                 self._poll_media(sessions, own, media_ref)
             except _STOP_POLL:
                 raise
             except Exception as exc:
-                failed += _poll_broken(exc)
+                broken += _poll_broken(exc)
                 _log_failure("comments poll", exc, media_ref=media_ref)
-        if media_refs and failed == len(media_refs):
-            raise PollFailed(f"all {failed} media failed")
+            else:
+                read += 1
+        if broken and not read:
+            raise PollFailed(f"none of {len(media_refs)} media could be read")
 
     def _poll_media(self, sessions: sessionmaker, own: str, media_ref: str) -> None:
         comments = self.instagram.list_comments(media_ref)
@@ -280,21 +283,23 @@ class ReplyTask:
         # A conversation already read counts as fine: otherwise one that keeps failing, once the
         # others are skipped as read, would look like the whole poll failing.
         conversations = self.instagram.list_conversations(since=now - MESSAGING_WINDOW)
-        failed = 0
+        broken = read = 0
         for conversation in conversations:
             if self._read.get(conversation.id) == conversation.updated_at:
+                read += 1
                 continue
             try:
                 self._poll_conversation(sessions, own, conversation.id)
             except _STOP_POLL:
                 raise
             except Exception as exc:
-                failed += _poll_broken(exc)
+                broken += _poll_broken(exc)
                 _log_failure("messages poll", exc)
             else:
                 self._read[conversation.id] = conversation.updated_at
-        if conversations and failed == len(conversations):
-            raise PollFailed(f"all {failed} conversations failed")
+                read += 1
+        if broken and not read:
+            raise PollFailed(f"none of {len(conversations)} conversations could be read")
 
     def expire_rules(self, sessions: sessionmaker) -> None:
         with sessions() as session, session.begin():

@@ -475,10 +475,10 @@ def list_deliveries(
 ):
     """Replies, newest first, with what was sent or why not. A reply stays `pending` while the
     per-minute pace or an hourly cap holds it back, and until a later poll when Instagram limits
-    the rate of its kind of reply, cannot be reached or rejects the credential. Answers to direct
-    messages go out before replies to comments, each from the oldest. `reason` is one of:
-    `kill_switch`, `paused`, `window_closed` (past the private reply's 7 days, the message's 24
-    hours or the public reply's 24 hours),
+    the rate of its kind of reply, cannot be reached, rejects the credential or gave no usable
+    answer to another reply. Answers to direct messages go out before replies to comments, each
+    from the oldest. `reason` is one of: `kill_switch`, `paused`, `window_closed` (past the private
+    reply's 7 days, the message's 24 hours or the public reply's 24 hours),
     `cooldown` (this rule answered this person's messages a moment ago), `already_answered` (this
     rule already answered this person on this post; neither counts a `refused` reply, and both
     count an `unknown` one),

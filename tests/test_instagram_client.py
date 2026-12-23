@@ -138,6 +138,9 @@ def test_container_params(request_, params):
     [
         ((500, {"error": {"message": "boom", "code": 2}}), Unavailable),
         ((502, b"<html>bad gateway</html>"), Unavailable),
+        ((200, b"null"), Unavailable),
+        ((200, b"[]"), Unavailable),
+        ((200, b'"id"'), Unavailable),
         (OSError("connection reset"), Unavailable),
         (TimeoutError(), Unavailable),
         ((400, {"error": {"message": "expired", "code": 190}}), AuthError),
@@ -180,7 +183,8 @@ def test_only_a_connection_never_made_proves_that_nothing_was_sent(failure, erro
     assert type(caught.value) is error
 
 
-def test_a_refused_connection_is_told_apart_by_the_real_transport():
+def test_a_refused_connection_is_told_apart_by_the_real_transport(monkeypatch):
+    monkeypatch.setenv("no_proxy", "127.0.0.1")  # never through a proxy of this machine
     with socket.socket() as taken:
         taken.bind(("127.0.0.1", 0))  # not listening, so connecting to it is refused
         port = taken.getsockname()[1]

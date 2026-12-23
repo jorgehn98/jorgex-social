@@ -266,9 +266,12 @@ class InstagramClient:
         if status >= 400:
             raise _error(status, raw)
         try:
-            return json.loads(raw or b"{}")
+            data = json.loads(raw or b"{}")
         except ValueError:
             raise Unavailable(f"Instagram API returned invalid JSON ({status})") from None
+        if not isinstance(data, dict):
+            raise Unavailable(f"Instagram API returned no JSON object ({status})")
+        return data
 
     def account(self) -> Account:
         credentials = self._credentials()
@@ -354,7 +357,7 @@ class InstagramClient:
         after = None
         while True:
             page = self._call("GET", path, {**params, "limit": PAGE_SIZE, "after": after})
-            data = page.get("data") if isinstance(page, dict) else None
+            data = page.get("data")
             if not isinstance(data, list):
                 raise Unavailable("Instagram API listing without 'data'")
             yield from data

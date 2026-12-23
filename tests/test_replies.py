@@ -2101,6 +2101,47 @@ def test_an_outage_holds_the_rest_even_if_its_outcome_cannot_be_recorded(
     assert len(calls) == 1
 
 
+def test_an_answer_that_is_no_object_spends_one_reply(
+    client, headers, ig, sessions, clock, two_minute_task
+):
+    queue_comments(client, headers, ig, sessions, two_minute_task, clock, 2)
+    ig.reply_private = InstagramClient(
+        "t", ACCOUNT_ID, transport=lambda *_: (200, b"null")
+    ).reply_private
+
+    two_minute_task(sessions)
+
+    assert by_status(sessions) == [("failed", "unknown"), ("pending", None)]
+
+
+def test_a_database_failure_does_not_release_what_an_outage_held(
+    client, headers, ig, sessions, clock, two_minute_task
+):
+    queue_comments(client, headers, ig, sessions, two_minute_task, clock, 2)
+    calls = refuse_every_send(ig, Unavailable("Instagram API 503"))
+    two_minute_task(sessions)
+    assert len(calls) == 1
+
+    def locked():
+        raise sqlite3.OperationalError("database is locked")
+
+    clock.advance(seconds=120)
+    with pytest.raises(sqlite3.OperationalError):
+        two_minute_task(locked)
+    polls = []
+
+    def down(*args, **kwargs):
+        polls.append(clock.now())
+        raise Unavailable("Instagram API 503")
+
+    ig.list_media = ig.list_conversations = down
+    clock.advance(seconds=10)
+    two_minute_task(sessions)
+
+    assert len(polls) == 2  # both, without waiting another two minutes
+    assert len(calls) == 1
+
+
 def test_a_reply_that_never_left_is_sent_after_the_next_poll(
     client, headers, ig, sessions, clock, two_minute_task
 ):
@@ -2427,6 +2468,37 @@ def test_a_poll_refused_for_lack_of_permission_is_not_recorded(
 
     task(sessions)
 
+    assert (polled_at(sessions, account_id) is not None) is counts
+
+
+@pytest.mark.parametrize(
+    ("codes", "counts"),
+    [
+        ([100, 10], False),  # nothing could be read, and not only because it is gone
+        ([10, 100], False),
+        ([100, 100], True),  # both are gone: there was nothing to read
+        ([None, 10], True),  # one was read
+    ],
+)
+@pytest.mark.parametrize("operation", ["list_comments", "list_messages"])
+def test_what_is_gone_does_not_hide_a_missing_permission(
+    ig, sessions, task, account_id, operation, codes, counts
+):
+    for person in (PERSON, OTHER_PERSON):
+        publish(ig)
+        ig.add_message(person, "hola")
+    original, left = getattr(ig, operation), list(codes)
+
+    def answer(target):
+        code = left.pop(0)
+        if code is None:
+            return original(target)
+        raise Refused("Instagram API 400", code=code)
+
+    setattr(ig, operation, answer)
+    task(sessions)
+
+    assert left == []
     assert (polled_at(sessions, account_id) is not None) is counts
 
 

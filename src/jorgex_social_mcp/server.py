@@ -545,7 +545,7 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
 
         replies_polled_at is the last completed poll of comments and messages, minutes old while the
         worker runs; publishing a post holds it back while it lasts. Null or hours old on a
-        connected account with a working credential and the kill switch off means replies have
+        connected account with a working credential and the kill switch off means replies may have
         stopped: tell a human, since the worker needs checking on the server.
         """
         return call("GET", "/v1/account")
@@ -933,8 +933,8 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         the reply, not that it was delivered. Replies go out at a limited pace per minute, answers
         to direct messages before replies to comments and each from the oldest, and public ones have
         their own, lower hourly cap, so a pending one may simply be waiting. It also waits for a
-        later poll when Instagram limits the rate of its kind of reply, cannot be reached or rejects
-        the credential.
+        later poll when Instagram limits the rate of its kind of reply, cannot be reached, rejects
+        the credential or gave no usable answer to another reply.
         already_answered: each rule answers a person once per post. cooldown: the rule answered that
         person's messages a moment ago. Neither counts a refused reply, and both count an unknown
         one, which may have gone out. window_closed includes public
