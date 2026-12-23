@@ -469,7 +469,7 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         list_instagram_media proves nothing: stories are never listed, trial reels may not be, and
         the snapshot can be an hour old or more. It returns the post to draft, to be scheduled again
         on purpose.
-        - too_soon: the last attempt ended less than five minutes ago and may still go live. The
+        - too_soon: the last attempt ended less than 15 minutes ago and may still go live. The
           human must check the account after allowed_from; an earlier look does not count.
 
         published: you may settle it yourself only when all of this is true:
@@ -481,8 +481,10 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
           product_type and media_type (image: FEED and IMAGE; carousel: FEED and CAROUSEL_ALBUM;
           reel: REELS and VIDEO).
         - The operator did not publish by hand in that window; ask if unsure.
-        Then pass that media's id as media_ref. media_ref_taken: another post already has that media
-        id; check it.
+        - No other post of the same type is in outcome_unknown, or published with external_ref null,
+          and could have gone live in that window (list_posts, get_post): the media could be its.
+        If any of this fails, a human decides. Otherwise pass that media's id as media_ref.
+        media_ref_taken: another post already has that media id; check it.
 
         The call itself publishes nothing.
         """

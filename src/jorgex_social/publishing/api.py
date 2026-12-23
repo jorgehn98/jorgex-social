@@ -24,7 +24,7 @@ from jorgex_social.publishing import catalog
 from jorgex_social.publishing import media as storage
 from jorgex_social.publishing.catalog import Check, Issue
 from jorgex_social.publishing.models import (
-    PUBLISH_RETRY_AFTER,
+    LISTING_WAIT,
     AttemptResult,
     Media,
     Post,
@@ -630,7 +630,7 @@ def resolve_post(
 ):
     """Settle a post whose outcome the service could not determine, after checking the account.
     `not_published` returns it to draft, to be scheduled again on purpose. It is refused with
-    `too_soon` until five minutes after the last attempt ended: check the account after
+    `too_soon` until 15 minutes after the last attempt ended: check the account after
     `allowed_from`, since what was seen before can be older than the post."""
     post = _post(session, account, post_id)
     _require_status(post, {PostStatus.OUTCOME_UNKNOWN}, "resolve")
@@ -638,7 +638,7 @@ def resolve_post(
     if body.outcome == "not_published":
         if body.media_ref:
             raise _error(422, "invalid_value", "media_ref only goes with published.")
-        allowed_from = post.attempts[-1].ended_at + PUBLISH_RETRY_AFTER
+        allowed_from = post.attempts[-1].ended_at + LISTING_WAIT
         if now < allowed_from:
             raise _error(
                 409,

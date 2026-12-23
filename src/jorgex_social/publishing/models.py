@@ -49,11 +49,10 @@ class PostStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
-# media_publish can answer with an error and the post go live anyway, even moments later and with
-# the container still reading FINISHED. So an unproven one is looked for in the listing for this
-# long before its container is published again, once and never more, and nobody can settle it as not
-# published before: what they saw could be older than the post.
-PUBLISH_RETRY_AFTER = timedelta(minutes=5)
+# How long after its last attempt a post can still show up. Nobody can settle it as not published
+# before, since what they saw could be older than the post, and for as long the id of one published
+# without it is looked for.
+LISTING_WAIT = timedelta(minutes=15)
 
 
 class AttemptResult(StrEnum):

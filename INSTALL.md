@@ -586,12 +586,14 @@ Meta.
   service then looks for the post in the account's listing, and after five minutes publishes the
   same container again, once, if Instagram still has it ready, the switch is off, the post is within
   the limit above and the 50 posts a day leave room. That first attempt then reads `not_published`,
-  which only means it was tried again. If the listing has something that could be the post but also
-  another one alike (the same type and caption), nothing is published again. Without proof the post
+  which only means it was tried again. Anything of the same type in the listing since that attempt
+  that is no other post's stops the retry, whatever its caption: it may be this post, or the same
+  piece published by hand. It is taken for the post only when it is the only one, with the same
+  caption, at the time of the attempt and with no other post alike in doubt. Without proof the post
   stays `outcome_unknown` and after an hour the incident `publish_unresolved` opens. Look at the
   account in the Instagram app before settling it with `POST /v1/posts/{id}/resolve`:
   `not_published` on a post that is live leads to publishing it twice. That answer is refused with
-  `too_soon` until five minutes after the last attempt; look again after the time it gives.
+  `too_soon` until 15 minutes after the last attempt; look again after the time it gives.
 - **Published without its id.** Instagram can confirm a post without saying which media it is. It is
   marked `published` at once, and its id, link and rules are filled in if it shows in the listing,
   with nothing else it could be, in the next 15 minutes. Stories are never listed.

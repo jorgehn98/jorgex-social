@@ -1,8 +1,9 @@
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 
 from jorgex_social.access.tokens import create_token
 from jorgex_social.account import kill_switch, scope
@@ -453,17 +454,222 @@ def test_a_restriction_stops_the_next_posts(api, task, sessions, ig, operation, 
     assert entry.detail == {"code": 613, "subcode": 2018338}
 
 
-def test_refusal_on_a_live_container_is_not_a_failure(api, task, sessions, ig):
+def test_a_refused_publish_whose_container_reads_published_is_settled_at_once(
+    api, client, headers, task, sessions, ig, clock
+):
+    """The proof is not lost, whatever fails afterwards."""
     post_id = api.post()
     api.publish_now(post_id)
-    ig.fail_next("publish", Refused("odd 4xx after going live", code=1), after=True)
+    ig.fail_next("publish", Refused("odd 4xx after going live", code=100), after=True)
+    listing = ig.list_media
 
+    def down(max_items=None):
+        raise Unavailable("down")
+
+    ig.list_media = down
     task.publish_due(sessions)
+    assert (api.get(post_id)["status"], api.get(post_id)["external_ref"]) == ("published", None)
+    task(sessions)
+    clock.advance(minutes=1)
+    refused = resolve(client, headers, post_id)
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "invalid_state")
+
+    ig.list_media = listing
+    work(task, sessions, clock, minutes=2)
+    [live] = published(ig)
+    assert api.get(post_id)["external_ref"] == live.id
+
+
+@pytest.mark.parametrize("operation", ["list_media", "container_status"])
+def test_one_answer_is_enough_to_settle_a_live_post(api, task, sessions, ig, operation):
+    post_id = api.post()
+    api.publish_now(post_id)
+    ig.fail_next("publish", Unavailable("lost"), after=True)
+    task.publish_due(sessions)
+
+    ig.fail_next(operation, Unavailable("down"))
+    task.resolve(sessions)
+
+    post = api.get(post_id)
+    [live] = published(ig)
+    assert post["status"] == "published"
+    assert post["external_ref"] == (live.id if operation == "container_status" else None)
+
+
+def test_nothing_is_published_again_without_a_listing_to_look_at(
+    api, task, sessions, ig, clock, publishes
+):
+    ig.live_reads_finished = True
+    post_id = api.post()
+    api.publish_now(post_id)
+    ig.fail_next("publish", Unavailable("lost"), after=True)
+    listing = ig.list_media
+
+    def down(max_items=None):
+        raise Unavailable("down")
+
+    ig.list_media = down
+    task(sessions)
+    work(task, sessions, clock, minutes=10)
     assert api.get(post_id)["status"] == "outcome_unknown"
+    assert len(publishes) == 1
+
+    ig.list_media = listing
+    work(task, sessions, clock, minutes=3)
+    assert api.get(post_id)["external_ref"] == published(ig)[0].id
+
+
+@pytest.mark.parametrize("held_by", ["switch", "busy worker"])
+def test_a_delayed_retry_sees_the_piece_published_by_hand(
+    api, task, sessions, ig, clock, switch, publishes, held_by
+):
+    post_id = api.post(caption="Same")
+    api.publish_now(post_id)
+    ig.fail_next("publish", Unavailable("never acted"))
+    task(sessions)
+    switch(held_by == "switch")
+    if held_by == "switch":
+        work(task, sessions, clock, minutes=20)
+    else:
+        clock.advance(minutes=20)
+    publish_by_hand(ig, "Same")
+    publishes.clear()
+    clock.advance(minutes=10)
+    switch(False)
+
+    work(task, sessions, clock, minutes=30)
+
+    assert publishes == []
+    assert (api.get(post_id)["status"], api.get(post_id)["external_ref"]) == (
+        "outcome_unknown",
+        None,
+    )
+
+
+def test_a_live_post_whose_caption_comes_back_changed_is_not_published_again(
+    api, task, sessions, ig, clock, publishes
+):
+    ig.live_reads_finished = True
+    listing = ig.list_media
+    ig.list_media = lambda max_items=None: [
+        replace(m, caption=m.caption.replace("\r\n", "\n")) for m in listing(max_items)
+    ]
+    post_id = api.post(caption="One\r\nTwo")
+    api.publish_now(post_id)
+    ig.fail_next("publish", Unavailable("lost"), after=True)
+
+    task(sessions)
+    work(task, sessions, clock, minutes=30)
+
+    assert api.get(post_id)["status"] == "outcome_unknown"
+    assert len(publishes) == 1
+
+
+def test_a_media_published_just_before_the_attempt_is_not_the_post(api, task, sessions, ig, clock):
+    publish_by_hand(ig, "Same")
+    clock.advance(seconds=35)
+    post_id = api.post(caption="Same")
+    api.publish_now(post_id)
+    ig.fail_next("publish", Unavailable("never acted"))
+
+    task(sessions)
+    work(task, sessions, clock, minutes=20)
+
+    assert (api.get(post_id)["status"], api.get(post_id)["external_ref"]) == (
+        "outcome_unknown",
+        None,
+    )
+
+
+def test_a_media_published_while_the_worker_was_dead_is_not_the_post(
+    api, task, restart, sessions, ig, clock
+):
+    """The attempt is closed when the worker comes back, which says nothing of when it ended."""
+    post_id = api.post(caption="Same")
+    api.publish_now(post_id)
+    ig.fail_next("publish", RuntimeError("worker killed"))
+    with pytest.raises(RuntimeError):
+        task(sessions)
+    clock.advance(hours=6)
+    publish_by_hand(ig, "Same")
+    clock.advance(hours=6)
+
+    work(restart(), sessions, clock, minutes=30)
+
+    assert (api.get(post_id)["status"], api.get(post_id)["external_ref"]) == (
+        "outcome_unknown",
+        None,
+    )
+
+
+def test_a_media_published_after_the_confirmation_is_not_the_post(api, task, sessions, ig, clock):
+    post_id = api.post(caption="Same")
+    api.publish_now(post_id)
+    ig.fail_next("publish", Unavailable("lost"), after=True)
+    listing = ig.list_media
+    ig.list_media = lambda max_items=None: []
+    task(sessions)
+    [ours] = listing()
+    clock.advance(minutes=1)
+    publish_by_hand(ig, "Same")
+    ig.list_media = lambda max_items=None: [m for m in listing(max_items) if m.id != ours.id]
+
+    work(task, sessions, clock, minutes=20)
+
+    assert (api.get(post_id)["status"], api.get(post_id)["external_ref"]) == ("published", None)
+
+
+def test_a_post_confirmed_hours_later_still_gets_its_id(api, task, sessions, ig, clock):
+    post_id = api.post()
+    api.publish_now(post_id)
+    ig.fail_next("publish", Unavailable("lost"), after=True)
+    task.publish_due(sessions)
+    listing, status = ig.list_media, ig.container_status
+    ig.list_media = lambda max_items=None: []
+    ig.container_status = lambda container: ContainerStatus.IN_PROGRESS
+    work(task, sessions, clock, minutes=240, every=10)
+    assert api.get(post_id)["status"] == "outcome_unknown"
+    ig.container_status = status
+    for _ in range(60):  # it is asked about less often by now
+        if api.get(post_id)["status"] == "published":
+            break
+        work(task, sessions, clock, minutes=1)
+    assert (api.get(post_id)["status"], api.get(post_id)["external_ref"]) == ("published", None)
+    work(task, sessions, clock, minutes=3)
+
+    ig.list_media = listing
+    work(task, sessions, clock, minutes=2)
+    [live] = published(ig)
+    assert api.get(post_id)["external_ref"] == live.id
+
+
+def test_a_retry_that_waits_for_the_database_past_the_limit_does_not_publish(
+    api, task, sessions, ig, clock, publishes
+):
+    post_id = api.post("image")
+    api.publish_now(post_id)
+    ig.fail_next("publish", Unavailable("never acted"))
+    task(sessions)
+    clock.advance(hours=1, minutes=59, seconds=58)
+    waits = []
+    start_retry = task._start_retry
+
+    def locked(*args):
+        waits.append(5)
+        return start_retry(*args)
+
+    task._start_retry = locked
+
+    @event.listens_for(sessions.kw["bind"], "begin")
+    def wait_for_the_lock(connection):
+        if waits:
+            clock.advance(seconds=waits.pop())
+
     task(sessions)
 
-    assert api.get(post_id)["status"] == "published"
-    assert len(published(ig)) == 1
+    assert waits == [] and clock.now() - START > timedelta(hours=2)
+    assert api.get(post_id)["status"] == "outcome_unknown"
+    assert len(publishes) == 1
 
 
 def test_a_refused_post_can_be_rescheduled(api, task, sessions, ig):
@@ -486,6 +692,7 @@ def test_unavailable_while_resolving_waits_for_a_later_pass(api, task, sessions,
     task.publish_due(sessions)
 
     ig.fail_next("list_media", Unavailable("still down"))
+    ig.fail_next("container_status", Unavailable("still down"))
     task(sessions)
     assert api.get(post_id)["status"] == "outcome_unknown"
 
@@ -985,30 +1192,51 @@ def test_a_media_published_much_later_is_not_the_post(api, task, sessions, ig, c
     )
 
 
-def test_not_published_is_refused_until_the_last_attempt_can_be_checked(
+def assert_too_soon(response, allowed_from):
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "too_soon"
+    assert datetime.fromisoformat(response.json()["detail"]["allowed_from"]) == allowed_from
+
+
+def test_not_published_waits_for_a_post_that_lands_late(
+    api, client, headers, task, sessions, ig, clock
+):
+    post_id = api.post("image")
+    api.publish_now(post_id)
+    ig.lose_next_publish(lands_in=timedelta(minutes=7))
+    task(sessions)  # and then another account keeps the worker busy
+    allowed_from = clock.now() + timedelta(minutes=15)
+
+    clock.advance(minutes=5, seconds=1)
+    assert live_count(ig) == 0
+    assert_too_soon(resolve(client, headers, post_id), allowed_from)
+    clock.advance(minutes=9, seconds=58)
+    assert_too_soon(resolve(client, headers, post_id), allowed_from)
+
+    clock.advance(seconds=1)
+    assert resolve(client, headers, post_id).json()["status"] == "draft"
+
+
+def test_not_published_waits_again_after_a_retry_nobody_sees(
     api, client, headers, task, sessions, ig, clock
 ):
     """A person looks before the retry, the retry goes live, and only then they answer."""
     ig.live_reads_finished = True
     ig.list_media = lambda max_items=None: []
-    post_id = api.post()
+    post_id = api.post("image")
     api.publish_now(post_id)
     ig.fail_next("publish", Unavailable("never acted"))
     ig.fail_next("publish", Unavailable("live"), after=True)
     task(sessions)
-    clock.advance(minutes=6)
+    clock.advance(minutes=5, seconds=31)
     task(sessions)
     assert live_count(ig) == 1
-
-    refused = resolve(client, headers, post_id)
-    assert refused.status_code == 409
-    allowed_from = clock.now() + timedelta(minutes=5)
-    assert refused.json()["detail"]["code"] == "too_soon"
-    assert datetime.fromisoformat(refused.json()["detail"]["allowed_from"]) == allowed_from
-    assert api.get(post_id)["status"] == "outcome_unknown"
+    allowed_from = clock.now() + timedelta(minutes=15)
 
     clock.advance(minutes=5)
-    assert resolve(client, headers, post_id).json()["status"] == "draft"
+    assert_too_soon(resolve(client, headers, post_id), allowed_from)
+    clock.advance(minutes=9, seconds=59)
+    assert_too_soon(resolve(client, headers, post_id), allowed_from)
 
 
 @pytest.mark.parametrize("operation", ["list_media", "container_status"])
@@ -1351,7 +1579,7 @@ def test_manual_resolution(api, client, headers, task, sessions, ig, clock):
     for _ in range(2):
         ig.fail_next("container_status", Unavailable("down"))
     task.resolve(sessions)  # the resolver could not check either, so both stay unknown
-    clock.advance(minutes=5)
+    clock.advance(minutes=15)
     yes = client.post(
         f"/v1/posts/{published_id}/resolve",
         json={"outcome": "published", "media_ref": "17999"},
@@ -1605,7 +1833,7 @@ def test_stale_attempt_and_manual_resolution_revoke_public_urls(
 
         for media in session.scalars(select(Media)):
             issue_url(media, clock.now())
-    clock.advance(minutes=5)
+    clock.advance(minutes=15)
     resolved = client.post(
         f"/v1/posts/{other}/resolve", json={"outcome": "not_published"}, headers=headers
     )

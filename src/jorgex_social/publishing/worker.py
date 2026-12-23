@@ -45,7 +45,7 @@ from jorgex_social.publishing.media import (
     revoke_url,
 )
 from jorgex_social.publishing.models import (
-    PUBLISH_RETRY_AFTER,
+    LISTING_WAIT,
     AttemptResult,
     Media,
     MediaType,
@@ -91,9 +91,10 @@ MAX_ATTEMPTS = 3
 # The most a post goes out after its time, because the worker was busy or an attempt died (never
 # less than the grace window). Later than this it fails instead.
 MAX_LATE = timedelta(hours=2)
-# How long after its last attempt a post can still go live, and how long the id of one published
-# without it is looked for.
-LISTING_WAIT = timedelta(minutes=15)
+# media_publish can answer with an error and the post go live anyway, even moments later and with
+# the container still reading FINISHED. So an unproven one is looked for in the listing for this
+# long before its container is published again, once and never more.
+PUBLISH_RETRY_AFTER = timedelta(minutes=5)
 # What the listing calls each type of post. Stories are not listed.
 LISTED_AS = {
     PostType.IMAGE: (ProductType.FEED, "IMAGE"),
@@ -106,8 +107,10 @@ MAX_CHECK_GAP = timedelta(hours=1)
 # Our own ceiling on posts published in any 24 hours; Meta's page gives both 50 and 100. Counted
 # from our database, so posts published by hand are not in it and Meta's count is the real limit.
 MAX_POSTS_PER_DAY = 50
-# Instagram timestamps have whole seconds, so a post can look slightly older than its attempt.
-TIMESTAMP_SLACK = timedelta(minutes=1)
+# How much older than its attempt a listed media can look and still raise a doubt, which only stops
+# the retry, or be taken for the post, which needs proof: timestamps have whole seconds.
+DOUBT_SLACK = timedelta(minutes=1)
+PROOF_SLACK = timedelta(seconds=5)
 RECENT_MEDIA_TO_SEARCH = 50
 # trial_params.graduation_strategy for each trial mode.
 GRADUATION = {TrialMode.MANUAL: "MANUAL", TrialMode.AUTO: "SS_PERFORMANCE"}
@@ -185,14 +188,29 @@ class _Plan:
     ai_generated: bool
 
 
-def _live_window(post: Post) -> tuple[datetime, datetime] | None:
-    """When a post not known to be live, or published without its id, can have gone live: since the
-    first attempt with its last container. None if no attempt got to have one."""
-    tried = [a for a in post.attempts if a.container_ref is not None]
-    if not tried:
-        return None
-    first = next(a for a in tried if a.container_ref == tried[-1].container_ref)
-    return first.started_at - TIMESTAMP_SLACK, tried[-1].ended_at + LISTING_WAIT
+@dataclass(frozen=True)
+class _Window:
+    """When a post not known to be live, or published without its id, can have gone live."""
+
+    start: datetime
+    end: datetime
+
+    def __contains__(self, moment: datetime) -> bool:
+        return self.start - PROOF_SLACK <= moment <= self.end
+
+    @classmethod
+    def of(cls, post: Post) -> _Window | None:
+        """Since the first attempt with its last container. None if no attempt got to have one."""
+        tried = [a for a in post.attempts if a.container_ref is not None]
+        if not tried:
+            return None
+        first = next(a for a in tried if a.container_ref == tried[-1].container_ref)
+        # A dead attempt is closed when it is found, which can be long after it ended.
+        ended_at = min(tried[-1].ended_at, tried[-1].started_at + LONGEST_ATTEMPT)
+        end = ended_at + LISTING_WAIT
+        if post.published_at is not None:
+            end = min(end, post.published_at + PROOF_SLACK)
+        return cls(first.started_at, end)
 
 
 @dataclass(frozen=True)
@@ -203,8 +221,8 @@ class _Pending:
     post_id: str
     published: bool
     container_ref: str | None
-    window: tuple[datetime, datetime] | None
-    ended_at: datetime
+    window: _Window | None
+    since: datetime  # when the attempt ended, or when the post was confirmed without its id
     type: PostType
     caption: str
 
@@ -215,8 +233,8 @@ class _Pending:
             post_id=post.id,
             published=post.status == PostStatus.PUBLISHED,
             container_ref=attempt.container_ref,
-            window=_live_window(post),
-            ended_at=attempt.ended_at,
+            window=_Window.of(post),
+            since=post.published_at or attempt.ended_at,
             type=PostType(post.type),
             caption=post.caption.strip(),
         )
@@ -528,22 +546,11 @@ class PublishTask:
         try:
             media_ref = self.instagram.publish(container)
         except InstagramError as exc:
-            # Failing a post invites scheduling it again, with a new container. A retry never
-            # proves that the first media_publish did not work.
-            if retry or self._may_be_live(sessions, exc, container):
-                self._end(sessions, attempt_id, AttemptResult.UNKNOWN, error=exc)
-            else:
-                self._end(
-                    sessions,
-                    attempt_id,
-                    AttemptResult.REJECTED,
-                    failure=(
-                        "credential_unavailable"
-                        if isinstance(exc, CredentialUnavailable)
-                        else "refused"
-                    ),
-                    error=exc,
-                )
+            # A retry never proves that the first media_publish did not work.
+            result = AttemptResult.UNKNOWN if retry else self._outcome(sessions, exc, container)
+            unread = isinstance(exc, CredentialUnavailable)
+            failure = "credential_unavailable" if unread else "refused"
+            self._end(sessions, attempt_id, result, failure=failure, error=exc)
             return
         post_id = self._end(sessions, attempt_id, AttemptResult.OK, media_ref=media_ref)
         if post_id is None:
@@ -556,24 +563,31 @@ class PublishTask:
         with sessions() as session, session.begin():
             session.get_one(Post, post_id).permalink = permalink
 
-    def _may_be_live(self, sessions: sessionmaker, exc: InstagramError, container: str) -> bool:
-        """Whether the post can be live although its first media_publish failed. Only a clear
-        refusal with the container not published says it is not."""
+    def _outcome(
+        self, sessions: sessionmaker, exc: InstagramError, container: str
+    ) -> AttemptResult:
+        """What a first media_publish that failed did. Only a clear refusal with the container not
+        published rejects it: failing a post invites scheduling it again, with a new container."""
         if isinstance(exc, CredentialUnavailable):
-            return False  # raised before the request is sent
+            return AttemptResult.REJECTED  # raised before the request is sent
         if _passing(exc) or isinstance(exc, AccountRestricted):
-            return True
-        try:
-            return self.instagram.container_status(container) == ContainerStatus.PUBLISHED
-        except AccountRestricted as restricted:
-            self._trip(sessions, restricted)
-            return True
-        except InstagramError:
-            return True
+            return AttemptResult.UNKNOWN
+        status = self._ask(sessions, self.instagram.container_status, container)
+        if status is None:
+            return AttemptResult.UNKNOWN
+        published = status == ContainerStatus.PUBLISHED
+        return AttemptResult.OK if published else AttemptResult.REJECTED
 
-    def _trip(self, sessions: sessionmaker, error: AccountRestricted) -> None:
-        with sessions() as session, session.begin():
-            kill_switch.trip(session, self.account_id, error, self.clock.now())
+    def _ask[T](self, sessions: sessionmaker, read: Callable[..., T], *args) -> T | None:
+        """What Instagram answers, or None when it does not. A restriction turns the switch on."""
+        try:
+            return read(*args)
+        except AccountRestricted as exc:
+            with sessions() as session, session.begin():
+                kill_switch.trip(session, self.account_id, exc, self.clock.now())
+        except InstagramError as exc:
+            log.warning("no answer about an attempt", extra={"error": str(exc)})
+        return None
 
     def _end(
         self,
@@ -627,7 +641,7 @@ class PublishTask:
                     )
         log.info(
             "publish attempt ended",
-            extra={"post_id": post.id, "result": str(result), "failure": failure},
+            extra={"post_id": post.id, "result": str(result), "failure": post.failure},
         )
         return post.id
 
@@ -679,7 +693,7 @@ class PublishTask:
                     Post.published_at > now - LISTING_WAIT,
                 )
             )
-            pending += [_Pending.of(p, p.attempts[-1]) for p in unnamed if _live_window(p)]
+            pending += [_Pending.of(p, p.attempts[-1]) for p in unnamed if _Window.of(p)]
         self._own.clear()  # none is in progress any more
         self._next_check = {
             item.attempt_id: self._next_check.get(item.attempt_id, now) for item in pending
@@ -688,7 +702,7 @@ class PublishTask:
             now = self.clock.now()
             if now < self._next_check[item.attempt_id]:
                 continue
-            gap = min(max(MIN_CHECK_GAP, (now - item.ended_at) / 10), MAX_CHECK_GAP)
+            gap = min(max(MIN_CHECK_GAP, (now - item.since) / 10), MAX_CHECK_GAP)
             self._next_check[item.attempt_id] = now + gap
             self._resolve_one(sessions, item)
 
@@ -701,32 +715,22 @@ class PublishTask:
                 sessions, pending.attempt_id, Resolution.NOT_PUBLISHED, PostStatus.SCHEDULED
             )
             return
-        try:
-            # First, whatever the container says: a live post can leave it reading FINISHED.
-            found, in_doubt = self._find_published(sessions, pending)
-            if pending.published:
-                if found:
-                    self._name(sessions, pending.post_id, found)
-                return
-            status = (
-                ContainerStatus.PUBLISHED
-                if found
-                else self.instagram.container_status(pending.container_ref)
-            )
-        except AccountRestricted as exc:
-            self._trip(sessions, exc)
+        # Either answer can prove it, so one failing does not waste the other.
+        found, in_doubt = self._look_for(sessions, pending)
+        if pending.published:
+            if found:
+                self._name(sessions, pending.post_id, found)
             return
-        except InstagramError as exc:
-            log.warning("could not resolve attempt yet", extra={"error": str(exc)})
-            return
-        if status == ContainerStatus.PUBLISHED:
+        status = self._ask(sessions, self.instagram.container_status, pending.container_ref)
+        if found or status == ContainerStatus.PUBLISHED:
             # At once even without its id: while in doubt, someone who does not see the post yet
-            # could settle it as not published. The id is looked for afterwards.
+            # could settle it as not published. The id is looked for from now on.
             self._settle(
                 sessions, pending.attempt_id, Resolution.PUBLISHED, PostStatus.PUBLISHED, found
             )
+            self._next_check[pending.attempt_id] = self.clock.now() + MIN_CHECK_GAP
         elif in_doubt:
-            return  # something listed may be this post: publishing again could repeat it
+            return
         elif status == ContainerStatus.ERROR:
             self._settle(
                 sessions,
@@ -737,7 +741,7 @@ class PublishTask:
             )
         elif (
             status == ContainerStatus.FINISHED
-            and self.clock.now() - pending.ended_at >= PUBLISH_RETRY_AFTER
+            and self.clock.now() - pending.since >= PUBLISH_RETRY_AFTER
         ):
             retry = self._start_retry(sessions, pending)
             if retry is not None:
@@ -748,10 +752,10 @@ class PublishTask:
         """The new attempt that publishes the same container again, or None when it must not be: it
         already was, the kill switch is on, it is too late, there is no room under the daily
         ceiling, or someone settled the post by hand."""
-        now = self.clock.now()
         with sessions() as session, session.begin():
             attempt = session.get_one(PublishAttempt, pending.attempt_id)
             post = session.get_one(Post, attempt.post_id)
+            now = self.clock.now()  # after the first query, which can wait for the database lock
             tries = sum(a.container_ref == pending.container_ref for a in post.attempts)
             if (
                 attempt.resolved_at is not None
@@ -775,16 +779,19 @@ class PublishTask:
             post.external_ref, post.permalink = found.id, found.permalink
             bind_to_published(session, post, self.clock.now())
 
-    def _find_published(
+    def _look_for(
         self, sessions: sessionmaker, pending: _Pending
     ) -> tuple[PublishedMedia | None, bool]:
-        """The live media of a post, which no call gives from its container, and whether any listed
-        media could be it. It is the post's only when nothing else explains it: one free media that
-        looks like the post, and no other post alike that could be the one that went live. Stories
-        are not listed, so for them this finds nothing."""
+        """The media that is proven to be the post, which no call gives from its container, and
+        whether it may be live at all. Any free media of its kind since the first attempt puts it in
+        doubt, whatever its caption: Instagram can change it, and the operator may have published
+        the piece by hand. It is the post only when it is the only one, with the same caption, at
+        the right time and with no other post alike that could claim it."""
         if pending.type not in LISTED_AS:
-            return None, False
-        listed = self.instagram.list_media(max_items=RECENT_MEDIA_TO_SEARCH)
+            return None, False  # a story: no listing has it
+        listed = self._ask(sessions, self.instagram.list_media, RECENT_MEDIA_TO_SEARCH)
+        if listed is None:
+            return None, True
         # Already paid for: it also refreshes what agents see of the account.
         store_recent_media(sessions, self.account_id, listed, self.clock.now())
         with sessions() as session:
@@ -809,22 +816,22 @@ class PublishTask:
             rivals = [
                 window
                 for p in alike
-                if p.caption.strip() == pending.caption and (window := _live_window(p))
+                if p.caption.strip() == pending.caption and (window := _Window.of(p))
             ]
-        since, until = pending.window
-        candidates = [
+        doubts = [
             m
             for m in listed
             if m.id not in taken
             and (m.product_type, m.media_type) == LISTED_AS[pending.type]
-            and since <= m.timestamp <= until
-            and (m.caption or "").strip() == pending.caption
+            and m.timestamp >= pending.window.start - DOUBT_SLACK
         ]
-        if len(candidates) != 1:
-            return None, bool(candidates)
-        [only] = candidates
-        shared = any(start <= only.timestamp <= end for start, end in rivals)
-        return None if shared else only, True
+        proven = (
+            len(doubts) == 1
+            and (doubts[0].caption or "").strip() == pending.caption
+            and doubts[0].timestamp in pending.window
+            and not any(doubts[0].timestamp in window for window in rivals)
+        )
+        return doubts[0] if proven else None, bool(doubts)
 
     def _settle(
         self,
