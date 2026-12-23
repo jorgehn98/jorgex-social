@@ -1,7 +1,7 @@
 """What a rule may contain, and whether a text fires it.
 
 Matching ignores case and accents: both sides are lowercased and stripped of diacritics
-(Unicode NFKD), runs of whitespace count as one space, and characters nobody sees are dropped.
+(Unicode NFKD), and runs of whitespace count as one space.
 """
 
 import re
@@ -54,7 +54,7 @@ def _fits_a_message(value: str) -> str:
 
 
 def _matchable(value: str) -> str:
-    # Only combining marks or invisible characters: nothing would be left to compare.
+    # Only combining marks, for example: nothing would be left to compare.
     if not normalize(value):
         raise ValueError("must keep some letters once accents and case are ignored")
     return value
@@ -137,32 +137,40 @@ def rule_warnings(
     return found
 
 
+def normalize(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
+    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return " ".join(stripped.casefold().split())
+
+
 def _invisible(char: str) -> bool:
     """Format characters (zero-width joiners, direction marks) and the variation selectors that
-    keyboards add to emoji such as ❤: two texts that differ only in them read the same."""
+    keyboards add to emoji such as ❤."""
     return unicodedata.category(char) == "Cf" or "\ufe00" <= char <= "\ufe0f"
 
 
-def normalize(text: str) -> str:
-    decomposed = unicodedata.normalize("NFKD", text)
-    stripped = "".join(c for c in decomposed if not unicodedata.combining(c) and not _invisible(c))
-    return " ".join(stripped.casefold().split())
+# Emoji made from a digit, a sign or a letter: keycaps such as 1️⃣, and ℹ️.
+_TEXT_EMOJI = re.compile("[0-9#*]\ufe0f?\u20e3|\u2139")
 
 
 def _is_edge_mark(char: str) -> bool:
     return char.isspace() or unicodedata.category(char)[0] in "PS"
 
 
+def _trim(text: str) -> str:
+    return text.strip("".join(filter(_is_edge_mark, text)))
+
+
 def opt_out_form(text: str) -> str:
     """`text` normalized and without punctuation or symbols at its ends, as people write "stop."
-    or "¡baja!". Inside it nothing changes, so "stop it" stays different from "stop"."""
-    normalized = normalize(text)
-    return normalized.strip("".join(filter(_is_edge_mark, normalized)))
+    or "¡baja!". Inside it only invisible characters go, so "stop it" stays different from "stop".
+    Rules keep them: in Persian, for one, they separate the parts of a word."""
+    visible = "".join(c for c in _TEXT_EMOJI.sub(" ", text) if not _invisible(c))
+    # Before normalizing too: it turns some symbols, such as ™, into letters.
+    return _trim(normalize(_trim(visible)))
 
 
 def _hit(mode: str, text: str, keyword: str) -> bool:
-    if not keyword:  # stored before `_matchable` refused it; it would be found in any text
-        return False
     match mode:
         case "exact":
             return text == keyword
