@@ -546,18 +546,19 @@ def test_a_delayed_retry_sees_the_piece_published_by_hand(
     )
 
 
-def with_unix_line_endings(ig):
+def change_line_endings(ig, sent="\r\n", listed="\n"):
     """Instagram gives captions back with their line endings changed."""
     listing = ig.list_media
     ig.list_media = lambda max_items=None: [
-        replace(m, caption=m.caption.replace("\r\n", "\n")) for m in listing(max_items)
+        replace(m, caption=m.caption.replace(sent, listed)) for m in listing(max_items)
     ]
 
 
-def test_line_endings_do_not_hide_a_live_post(api, task, sessions, ig, publishes):
+@pytest.mark.parametrize(("sent", "listed"), [("\r\n", "\n"), ("\n", "\r\n")])
+def test_line_endings_do_not_hide_a_live_post(api, task, sessions, ig, publishes, sent, listed):
     ig.live_reads_finished = True
-    with_unix_line_endings(ig)
-    post_id = api.post(caption="One\r\nTwo")
+    change_line_endings(ig, sent, listed)
+    post_id = api.post(caption=f"One{sent}Two")
     api.publish_now(post_id)
     ig.fail_next("publish", Unavailable("lost"), after=True)
 
@@ -569,7 +570,7 @@ def test_line_endings_do_not_hide_a_live_post(api, task, sessions, ig, publishes
 
 
 def test_line_endings_do_not_tell_two_posts_apart(api, task, sessions, ig, clock):
-    with_unix_line_endings(ig)
+    change_line_endings(ig)
     lost, live = api.post(caption="One\nTwo"), api.post(caption="One\r\nTwo")
     api.publish_now(lost)
     clock.advance(seconds=1)
