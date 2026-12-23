@@ -23,6 +23,7 @@ connect again with `connect-instagram`.
 - [Switch to real mode](#switch-to-real-mode)
 - [Webhook](#webhook)
 - [Backups](#backups)
+- [Restore](#restore)
 - [Upgrade](#upgrade)
 - [Rolling back](#rolling-back)
 
@@ -735,7 +736,118 @@ docker compose cp api:/data/secret.key ~/jorgex-social-key/secret.key
 # move it to its secure place, then delete the local copy
 ```
 
-Media are not backed up: they are deleted seven days after they are published.
+Copy the files of the posts that have not gone out too: without them a restored draft or scheduled
+post cannot be published. A file is deleted seven days after its post is published, or seven days
+after you upload it if no post uses it.
+
+```sh
+docker compose exec -T api tar -C /data -cf - media > ~/jorgex-social-backups/media-$(date +%F-%H%M%S).tar
+```
+
+It fails with `Cannot stat` while nothing has been uploaded yet. Keep a copy of `.env` as well. It
+can hold the webhook's app secret, so keep it with the key and not with the database backups.
+
+## Restore
+
+A restored database is the one of the day of the backup: it does not know what was published,
+answered, revoked or opted out of since. So `jorgex-social restore` leaves **every account with its
+kill switch on**, and nothing is published or answered until you turn it off. No rule answers what
+was written before the restore, unless Meta's webhook notifies a comment late: it only gives the
+time of the notification. Every browser is signed out.
+
+It is for lost or damaged data, not to change version (see [Rolling back](#rolling-back)). Restore
+only backups you made yourself: the service trusts what they say, the paths of its files included.
+Never copy a backup over the database by hand: what SQLite left next to the old one would mix with
+it.
+
+1. Stop both services. A publication in progress can take up to 20 minutes. On a new server there is
+   nothing to stop: go to step 2.
+
+   ```sh
+   docker compose stop
+   ```
+
+2. Put back what is lost besides the database, **before** restoring it. On a new server, first bring
+   your `.env` and run `docker compose build`. Then the key, since starting without it creates one
+   that opens nothing in the backup, and the media:
+
+   ```sh
+   docker compose run --rm -T api sh -c 'umask 077 && cat > /data/secret.key' < secret.key
+   docker compose run --rm -T api tar -C /data -xf - < ~/jorgex-social-backups/<media>.tar
+   ```
+
+3. Restore the database:
+
+   ```sh
+   docker compose run --rm -T api jorgex-social restore < ~/jorgex-social-backups/<backup>.db > ~/jorgex-social-backups/restore-report.json
+   ```
+
+   The backup can be of this version or of an earlier one. The command checks it, migrates it and
+   prepares it next to the database, so it needs free space for a few times its size. If it fails,
+   it says why and what state the live database is in. The one there was is kept in the same volume,
+   damaged or not, and the report says where (`previous_database`).
+4. **Before you start the services**, look at this part of the report:
+
+   | In the report | What to do |
+   | --- | --- |
+   | `secret_key` | `problem` must be `null`. If not, put back the key the backup was made with (step 2). Without that key, run `migrate` if the file is missing, which creates a new one, then `enroll-totp`, and `connect-instagram` for each account in `unreadable_credentials`, each with `docker compose run --rm api jorgex-social`. `connect-instagram` works in the mode the service is in, simulation or real: leave the accounts of the other one for when you switch. |
+   | `active_tokens`, `active_grants` | The ones you had revoked since the backup work again, and can even turn the switch off. Revoke them now with the commands below. |
+
+   ```sh
+   docker compose run --rm api jorgex-social revoke-token --name <name>
+   docker compose run --rm api jorgex-social revoke-grant --id <id>
+   ```
+
+   The operator's password and second factor are those of the backup too. If you changed them
+   because someone else knew them, change them again now with `set-password` and `enroll-totp`.
+5. Start the services, and give the worker a poll with the switch on. It reads the messages of the
+   last 24 hours and pauses again whoever opted out in them:
+
+   ```sh
+   docker compose up -d
+   docker compose exec api python -c "import sqlite3; print(*sqlite3.connect('/data/jorgex-social.db').execute('SELECT network, username, replies_polled_at FROM connections'), sep='\n')"
+   ```
+
+   Repeat the second command until each connected account of the mode the service is in shows a time
+   (UTC) later than the restore, which takes a couple of minutes. Those are the ones of the network
+   `instagram` in real mode, and `simulation` in simulation: the others are never polled. If one of
+   them does not get there because its credential does not work, run `connect-instagram` again for it.
+6. Go through the rest of the report, account by account:
+
+   | In the report | What to do |
+   | --- | --- |
+   | `accounts` | Those with `kill_switch_was_on` were already stopped at the time of the backup. Find out why before you turn them on again. An account connected since the backup is not there: connect it again. |
+   | `posts_in_doubt` | They were due, or being published, and may be live. In its first minutes the worker marks as published the ones it recognises in the account's listing. It cannot recognise a story, nor a post with something later of the same type that this database does not have. Look for the rest in the Instagram app and settle each one with `POST /v1/posts/{id}/resolve`; `not_published` is refused in the first 15 minutes. They never go out again by themselves. |
+   | `scheduled_posts` | They will go out at their time. Cancel the ones that you published early, changed or cancelled since the backup. |
+   | `missing_media` | The posts in `post_ids` cannot be published until you upload the file again and put it in the post. |
+
+   And what the report cannot know:
+
+   - **Drafts and failed posts** may have been published since. Delete the ones that are live.
+   - **Opt-outs and pauses.** Check every opt-out since the backup in the Instagram inbox: the poll
+     misses the ones older than a day, or buried under many later messages. The pauses you set by
+     hand since are lost too, and Instagram does not show them. Pause each person with
+     `POST /v1/conversations/{id}/pause` and `{"forever": true}`. Someone who does not appear in
+     `GET /v1/conversations` cannot be paused yet: if that matters, deactivate the message rules, or
+     a new message from them can get an automatic answer.
+   - **Rules** are as they were: one you turned off since the backup is active again.
+7. Turn each account's switch off, with a token of that account that has `account=write`, or ask your
+   agent to do it with `set_kill_switch`. It is one switch per account:
+
+   ```sh
+   read -rs TOKEN
+   curl -fsS -X PUT http://127.0.0.1:8000/v1/account/kill-switch \
+     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"enabled": false}'
+   ```
+
+   Scheduled posts whose time passed meanwhile go out if they are less than 30 minutes late
+   (`JORGEX_SOCIAL_PUBLISH_GRACE_MINUTES`), and fail as `missed_schedule` otherwise.
+8. Once everything is right, delete the previous database, with the path in `previous_database`. If
+   it was damaged, there can also be files with the same name ending in `-wal` and `-shm`:
+
+   ```sh
+   docker compose exec api rm <previous_database>
+   ```
 
 ## Upgrade
 
@@ -861,5 +973,6 @@ and `0018`:
 Open incidents that the earlier version does not know, such as `publish_failed` or
 `caption_missing`, stay open there: nothing closes them until you upgrade again.
 
-A backup is not the way to change version; it is for lost or damaged data. Restoring one brings back
-the state of the day it was taken, so posts and replies sent since then could go out twice.
+A backup is not the way to change version: it is for lost or damaged data. Restoring one loses
+everything done since it was taken, and an earlier version cannot restore a backup of a newer one.
+See [Restore](#restore).

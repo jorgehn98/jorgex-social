@@ -23,7 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
-from jorgex_social import logs, worker
+from jorgex_social import logs, restore, worker
 from jorgex_social.access import operator
 from jorgex_social.access.models import ApiToken
 from jorgex_social.access.tokens import Group, Level, TokenError, create_token, revoke_token
@@ -60,6 +60,11 @@ def alembic_config(settings: Settings) -> Config:
     return config
 
 
+def known_revisions(settings: Settings) -> set[str]:
+    script = ScriptDirectory.from_config(alembic_config(settings))
+    return {r.revision for r in script.walk_revisions()}
+
+
 def current_revision(settings: Settings) -> str | None:
     """The revision the database is at, None before its first migration. Exits when this version
     does not have it: a newer one migrated the database, and only that one can take it back."""
@@ -69,10 +74,7 @@ def current_revision(settings: Settings) -> str | None:
             current = MigrationContext.configure(connection).get_current_revision()
     finally:
         engine.dispose()
-    known = {
-        r.revision for r in ScriptDirectory.from_config(alembic_config(settings)).walk_revisions()
-    }
-    if current is not None and current not in known:
+    if current is not None and current not in known_revisions(settings):
         raise SystemExit(
             f"error: the database is at revision {current}, from a newer version of jorgex-social "
             'than this one: see "Rolling back" in INSTALL.md'
@@ -340,7 +342,7 @@ def temporary_database(settings: Settings) -> Iterator[Settings]:
 # The earliest revision `downgrade` goes back to.
 FLOOR = "0014"
 # A migration that refuses, rows the earlier schema cannot hold, or no room on the disk.
-DOWNGRADE_ERRORS = (RuntimeError, DBAPIError, sqlite3.Error)
+DATABASE_ERRORS = (RuntimeError, DBAPIError, sqlite3.Error)
 
 
 def _reason(exc: Exception) -> object:
@@ -403,20 +405,68 @@ def cmd_downgrade(args: argparse.Namespace, settings: Settings) -> None:
         try:
             current = check_downgrade(settings, args.revision)
             rehearse_downgrade(settings, args.revision)
-        except DOWNGRADE_ERRORS as exc:
+        except DATABASE_ERRORS as exc:
             raise SystemExit(
                 f"error: {_reason(exc)}\nEverything is tried first on a temporary copy next to the "
                 "database, which needs room for it: the database was not touched."
             ) from None
         try:
             command.downgrade(alembic_config(settings), args.revision)
-        except DOWNGRADE_ERRORS as exc:
+        except DATABASE_ERRORS as exc:
             raise SystemExit(
                 f"error: {_reason(exc)}\nIt worked on a copy, so check that both services are "
                 "stopped and the disk has room. Nothing is half done: the database is at revision "
                 f"{current_revision(settings)}."
             ) from None
     print(json.dumps({"from": current, "to": args.revision}))
+
+
+def cmd_restore(_: argparse.Namespace, settings: Settings) -> None:
+    """Everything happens in a copy next to the database, which only changes at the very end."""
+    if sys.stdin.isatty():
+        raise SystemExit(
+            "error: the backup is read from standard input: jorgex-social restore < backup.db"
+        )
+    print("Reading the backup from standard input.", file=sys.stderr)
+    with acquire_worker_lock(settings), acquire_migration_lock(settings):
+        try:
+            with temporary_database(settings) as scratch:
+                revision = restore.receive(sys.stdin.buffer, scratch.database_path)
+                if revision not in known_revisions(scratch):
+                    raise restore.RestoreError(
+                        f"the backup is at revision {revision}, from a newer version of "
+                        "jorgex-social than this one: install that version, or a later one"
+                    )
+                command.upgrade(alembic_config(scratch), "head")
+                now = SystemClock().now()
+                engine = make_engine(scratch)
+                try:
+                    with make_sessionmaker(engine)() as session, session.begin():
+                        report = restore.stop_everything(session, settings, now)
+                finally:
+                    engine.dispose()
+                kept = restore.put_in_place(scratch.database_path, settings.database_path, now)
+        except restore.NotFinished as exc:
+            raise SystemExit(f"error: {exc}") from None
+        except (*DATABASE_ERRORS, OSError) as exc:
+            raise SystemExit(
+                f"error: {_reason(exc)}\nThe backup is prepared next to the database, which needs "
+                "room for a few copies of it: the live database was not touched."
+            ) from None
+    print(json.dumps({"backup_revision": revision, **kept, **report}, indent=2))
+    if report["secret_key"]["problem"]:
+        print(
+            f"The secret key needs attention: {report['secret_key']['problem']}. Put back the key "
+            "the backup was made with before you start the services. Without it, run enroll-totp "
+            "and connect-instagram again.",
+            file=sys.stderr,
+        )
+    print(
+        "Every account has its kill switch on, so nothing is published or answered. Before you "
+        'start the services, follow "Restore" in INSTALL.md with this report: what happened since '
+        "the backup is not in the database, and what you revoked works again.",
+        file=sys.stderr,
+    )
 
 
 def worker_tasks(
@@ -577,6 +627,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     downgrade.add_argument("revision", help="the last migration the earlier version has")
 
+    sub.add_parser(
+        "restore",
+        help=(
+            "replace the database with a backup read from standard input, with both services "
+            "stopped; every account's kill switch is left on"
+        ),
+    )
+
     token = sub.add_parser(
         "create-token", help="create an API token for one account and print it once"
     )
@@ -671,6 +729,8 @@ def main(argv: list[str] | None = None) -> None:
                 migrate(settings)
             case "downgrade":
                 cmd_downgrade(args, settings)
+            case "restore":
+                cmd_restore(args, settings)
             case "create-token":
                 cmd_create_token(args, settings)
             case "revoke-token":

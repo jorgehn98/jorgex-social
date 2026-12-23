@@ -753,6 +753,8 @@ def assert_fits_and_keeps_the_safety_rules(guide, tools):
         "Always pass expected_hash",
         "Never retry `publish_now` or `schedule_post` blindly",
         "Never turn it off with `set_kill_switch` on your own",
+        "Never turn it off after a restored backup either (`audit_log`: kill_switch.on, cause "
+        "restored) unless a human asks",
         "Never `resume_conversation` a paused_forever conversation unless a human asks",
     ):
         assert sentence in rules
@@ -775,6 +777,8 @@ def assert_fits_and_keeps_the_safety_rules(guide, tools):
         "If any of this fails, a human decides.",
     ):
         assert sentence in description
+    switch = next(t for t in tools if t.name == "set_kill_switch")
+    assert "Nor after a restored backup" in " ".join(switch.description.split())
     hints = resolve.annotations
     assert (hints.destructive_hint, hints.open_world_hint) == (True, True)
 
