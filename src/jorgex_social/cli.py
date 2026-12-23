@@ -446,6 +446,8 @@ def cmd_restore(_: argparse.Namespace, settings: Settings) -> None:
                 finally:
                     engine.dispose()
                 kept = restore.put_in_place(scratch.database_path, settings.database_path, now)
+        except restore.NotFinished as exc:
+            raise SystemExit(f"error: {exc}") from None
         except (*DATABASE_ERRORS, OSError) as exc:
             raise SystemExit(
                 f"error: {_reason(exc)}\nThe backup is prepared next to the database, which needs "
@@ -461,8 +463,8 @@ def cmd_restore(_: argparse.Namespace, settings: Settings) -> None:
         )
     print(
         "Every account has its kill switch on, so nothing is published or answered. Before you "
-        'turn any off, follow "Restore" in INSTALL.md with this report: what happened since the '
-        "backup is not in the database.",
+        'start the services, follow "Restore" in INSTALL.md with this report: what happened since '
+        "the backup is not in the database, and what you revoked works again.",
         file=sys.stderr,
     )
 

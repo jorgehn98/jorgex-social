@@ -245,12 +245,12 @@ def log_in(
         else:
             try:
                 secret = totp_secret(crypto.load_key(key_file), operator)
-            except crypto.SecretKeyError:
+            except crypto.SecretKeyError, OSError:
                 # Answered and recorded as a wrong code: an error here, and only here, would tell
                 # that the password is right.
                 log.error(
-                    "sign-in refused: the secret key does not open the second factor; restore the "
-                    "key it was enrolled with, or run enroll-totp",
+                    "sign-in refused: the secret key is missing, unreadable or does not open the "
+                    "second factor; restore the key it was enrolled with, or run enroll-totp",
                     extra={"path": str(key_file)},
                 )
             else:

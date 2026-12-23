@@ -82,7 +82,12 @@ jobs:
           query() {
             docker compose exec -T api python -c "import sqlite3, sys; print(*sqlite3.connect('/data/jorgex-social.db').execute(sys.argv[1]).fetchone())" "$1"
           }
-          docker compose exec -T api sh -c 'mkdir -p /data/media && echo kept > /data/media/ci'
+          json() { python3 -c "import json, sys; print(json.load(sys.stdin)[sys.argv[1]])" "$1"; }
+          # A draft with a file, and a token that must not come back to life.
+          echo placeholder | docker compose exec -T api jorgex-social connect-instagram
+          token=$(docker compose exec -T api jorgex-social create-token --name ci --account simulated_account --grant posts=write | json token)
+          media=$(printf '\xff\xd8\xff\xe0 a draft' | curl -fsS --data-binary @- -H 'Content-Type: image/jpeg' -H "Authorization: Bearer $token" http://127.0.0.1:8000/v1/media | json id)
+          curl -fsS -H 'Content-Type: application/json' -H "Authorization: Bearer $token" -d "{\"type\": \"image\", \"items\": [\"$media\"]}" http://127.0.0.1:8000/v1/posts
           install -d -m 700 ~/jorgex-social-backups
           docker compose exec api python -c "import sqlite3; sqlite3.connect('/data/jorgex-social.db').backup(sqlite3.connect('/data/backup.db'))"
           docker compose cp api:/data/backup.db ~/jorgex-social-backups/jorgex-social-$(date +%F-%H%M%S).db
@@ -94,14 +99,17 @@ jobs:
           test "$(query 'SELECT max(kill_switch) FROM connections')" = 0
           timeout 120 docker compose stop
           docker compose run --rm -T api rm -r /data/media
-          docker compose run --rm -T api jorgex-social restore < "$(ls ~/jorgex-social-backups/*.db)" > "$RUNNER_TEMP/restore-report.json"
           docker compose run --rm -T api tar -C /data -xf - < "$(ls ~/jorgex-social-backups/*.tar)"
+          report=~/jorgex-social-backups/restore-report.json
+          docker compose run --rm -T api jorgex-social restore < "$(ls ~/jorgex-social-backups/*.db)" > "$report"
+          test "$(json missing_media < "$report")" = "[]"
+          docker compose run --rm -T api jorgex-social revoke-token --name ci
           docker compose up -d --wait --wait-timeout 180
           test "$(query 'SELECT count(*) FROM operator')" = 0
           test "$(query 'SELECT min(kill_switch) FROM connections')" = 1
-          test "$(docker compose exec -T api cat /data/media/ci)" = kept
-          previous=$(python3 -c "import json, sys; print(json.load(open(sys.argv[1]))['previous_database'])" "$RUNNER_TEMP/restore-report.json")
-          test "$(docker compose exec -T api stat -c %a "$previous")" = 600
+          test "$(query 'SELECT count(*) FROM posts')" = 1
+          test "$(query 'SELECT count(*) FROM api_tokens WHERE revoked_at IS NULL')" = 0
+          test "$(docker compose exec -T api stat -c %a "$(json previous_database < "$report")")" = 600
           curl -fsS http://127.0.0.1:8000/health
       - if: failure()
         run: docker compose logs

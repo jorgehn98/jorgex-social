@@ -949,15 +949,17 @@ def test_the_third_wrong_code_opens_the_incident_and_the_answer_never_changes(ap
 
 
 @pytest.mark.usefixtures("enrolled")
-@pytest.mark.parametrize("lost", ["replaced", "missing"])
+@pytest.mark.parametrize("lost", ["replaced", "missing", "unreadable"])
 def test_a_key_that_does_not_open_the_second_factor_answers_like_a_wrong_code(
     app, client, clock, settings, caplog, lost
 ):
     """An error only after a right password would tell that the password is right."""
     if lost == "replaced":
         settings.secret_key_file.write_bytes(b"k" * crypto.KEY_BYTES)
-    else:
+    elif lost == "missing":
         settings.secret_key_file.unlink()
+    else:
+        settings.secret_key_file.chmod(0)  # put back by another user
 
     wrong_password = log_in(client, clock, password="not the password at all")
     answers = [log_in(client, clock) for _ in range(3)]

@@ -17,19 +17,22 @@ from sqlalchemy import select
 
 from jorgex_social import restore as in_place
 from jorgex_social.access import operator
-from jorgex_social.access.tokens import create_token, revoke_token
+from jorgex_social.access.models import OperatorSession
+from jorgex_social.access.tokens import create_token, hash_token, revoke_token
 from jorgex_social.account import crypto, scope
 from jorgex_social.account.credential import seal
 from jorgex_social.account.models import AuditEntry, Connection
 from jorgex_social.api import create_app
 from jorgex_social.cli import acquire_worker_lock, main, migrate
 from jorgex_social.clock import ManualClock
+from jorgex_social.instagram.errors import Unavailable
 from jorgex_social.instagram.fake import FakeInstagram
 from jorgex_social.instagram.types import ContainerKind, ContainerRequest
 from jorgex_social.publishing.media import issue_url
 from jorgex_social.publishing.models import Media, Post, PublishAttempt
 from jorgex_social.publishing.worker import PublishTask
-from jorgex_social.replies.models import Delivery
+from jorgex_social.replies.models import Conversation, Delivery
+from jorgex_social.replies.rules import bind_to_published
 from jorgex_social.replies.task import ReplyTask
 
 NOW = datetime(2026, 10, 29, 12, tzinfo=UTC)
@@ -365,7 +368,7 @@ def test_restore_with_no_room_changes_nothing(settings, app, env):
     assert files(settings) == there
 
 
-def test_a_failure_on_the_last_step_changes_nothing(settings, env, monkeypatch, restore):
+def test_a_failure_on_the_last_step_keeps_both(settings, env, monkeypatch, restore):
     """SQLite refuses to copy over a WAL database with another page size: a real failure once
     everything is ready."""
     data = backup_of(settings)
@@ -376,11 +379,84 @@ def test_a_failure_on_the_last_step_changes_nothing(settings, env, monkeypatch, 
         db.execute("PRAGMA journal_mode=WAL")
     before, there = contents(settings.database_path), files(settings)
 
-    with pytest.raises(SystemExit, match="live database was not touched"):
+    with pytest.raises(SystemExit) as failed:
+        restore(data)
+
+    [kept] = files(settings) - there
+    kept = settings.database_path.with_name(kept)
+    assert str(kept) in str(failed.value) and "Run restore again" in str(failed.value)
+    assert contents(settings.database_path) == contents(kept) == before
+
+
+def interrupt_copy(monkeypatch, number, *, after):
+    """Ctrl-C in the given one of the two copies: before it has written anything, or once it is
+    done, when Python only sees the signal."""
+    original, calls = in_place._copy, []
+
+    def copy(source, target):
+        calls.append(target)
+        if len(calls) == number and not after:
+            raise KeyboardInterrupt
+        original(source, target)
+        if len(calls) == number:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(in_place, "_copy", copy)
+
+
+def test_an_interruption_once_restored_keeps_the_previous_database(
+    settings, sessions, account_id, restore, monkeypatch
+):
+    data = backup_of(settings)
+    add_post(sessions, account_id, "after", "draft")
+    lost, there = contents(settings.database_path), files(settings)
+    interrupt_copy(monkeypatch, 2, after=True)
+
+    with pytest.raises(SystemExit, match="interrupted") as failed:
+        restore(data)
+
+    [kept] = files(settings) - there
+    assert (
+        contents(settings.database_path.with_name(kept)) == lost != contents(settings.database_path)
+    )
+    assert kept in str(failed.value) and "not touched" not in str(failed.value)
+
+
+def test_an_interruption_while_keeping_the_previous_one_leaves_nothing(
+    settings, app, restore, monkeypatch
+):
+    data = backup_of(settings)
+    before, there = contents(settings.database_path), files(settings)
+    interrupt_copy(monkeypatch, 1, after=False)
+
+    with pytest.raises(KeyboardInterrupt):
         restore(data)
 
     assert contents(settings.database_path) == before
     assert files(settings) == there
+
+
+def test_a_failure_once_a_damaged_database_is_aside_says_so(settings, app, restore, monkeypatch):
+    data = backup_of(settings)
+    settings.database_path.write_bytes(b"\0" * 8192)
+
+    def no_replace(*_):
+        raise OSError("the disk is gone")
+
+    with monkeypatch.context() as patched, pytest.raises(SystemExit) as failed:
+        patched.setattr("pathlib.Path.replace", no_replace)
+        restore(data)
+
+    kept = settings.database_path.with_name("jorgex_social.db.before-restore-20261029-120000")
+    assert kept.read_bytes() == b"\0" * 8192
+    assert not settings.database_path.exists()
+    assert "the disk is gone" in str(failed.value) and str(kept) in str(failed.value)
+    assert "not touched" not in str(failed.value)
+    assert "before you start the services" in str(failed.value)
+
+    kept.unlink()  # in the same second of the test's clock
+    restore(data)
+    assert settings.database_path.exists()
 
 
 # What it does not know
@@ -456,49 +532,171 @@ def test_pending_replies_are_skipped(settings, sessions, account_id, restore):
     assert (done.status, done.reason) == ("sent", None)
 
 
-def test_a_comment_answered_after_the_backup_is_not_answered_again(
-    settings, client, sessions, account_id, ig, clock, restore
+REPLIES = ["One", "Two", "Three", "Four", "Five"]
+
+
+@pytest.fixture
+def rule_for(client, sessions, account_id, ig):
+    """Creates and activates a rule for "price"; gives the headers of its token."""
+
+    def create(channel="comment", **extra):
+        with sessions() as session, session.begin():
+            account = session.get_one(Connection, account_id)
+            account.external_account_id, account.username = ig.account_id, "simulated_account"
+            grants = {"rules": "write", "scheduling": "write"}
+            _, secret = create_token(session, "agent", grants, account_id)
+        auth = {"Authorization": f"Bearer {secret}"}
+        kind = "public_replies" if channel == "comment" else "private_replies"
+        content = {"keywords": ["price"], kind: REPLIES}
+        created = client.post(
+            "/v1/rules",
+            json={"name": "price", "channel": channel, "content": content, **extra},
+            headers=auth,
+        )
+        assert created.status_code == 201, created.text
+        path = f"/v1/rules/{created.json()['id']}/activate"
+        assert client.post(path, headers=auth).status_code == 200
+        return auth
+
+    return create
+
+
+@pytest.fixture
+def switch_off(sessions, account_id, clock):
+    def off():
+        with sessions() as session, session.begin():
+            account = session.get_one(Connection, account_id)
+            account.kill_switch, account.kill_switch_updated_at = False, clock.now()
+
+    return off
+
+
+def polls(task, sessions, clock, times=5):
+    for _ in range(times):
+        clock.advance(minutes=2)
+        task(sessions)
+
+
+def test_a_comment_one_poll_could_not_read_is_not_answered_again(
+    settings, sessions, account_id, ig, clock, restore, rule_for, switch_off
 ):
-    """INSTALL.md's order: one completed poll with the switch on, and only then off."""
-    with sessions() as session, session.begin():
-        account = session.get_one(Connection, account_id)
-        account.external_account_id, account.username = ig.account_id, "simulated_account"
-        _, secret = create_token(session, "agent", {"rules": "write"}, account_id)
-    auth = {"Authorization": f"Bearer {secret}"}
-    rule = client.post(
-        "/v1/rules",
-        json={
-            "name": "price",
-            "channel": "comment",
-            "content": {
-                "keywords": ["price"],
-                "public_replies": ["One", "Two", "Three", "Four", "Five"],
-            },
-        },
-        headers=auth,
-    ).json()["id"]
-    assert client.post(f"/v1/rules/{rule}/activate", headers=auth).status_code == 200
+    """One media failing does not stop the poll, which counts as completed: having waited for it
+    proves nothing about that media."""
+    rule_for()
+    data = backup_of(settings)
+    clock.advance(minutes=1)
+    media = [went_live(ig, clock, minutes_ago=0)[1] for _ in range(2)]
+    for number, ref in enumerate(media):
+        ig.add_comment(ref, "price", author_id=f"1790000000000000{number}")
+    clock.advance(minutes=1)
+    ReplyTask(ig, clock, account_id=account_id)(sessions)
+    assert len(ig.sent) == 2
+
+    restore(data)
+    restored = clock.now()
+    task = ReplyTask(ig, clock, account_id=account_id)
+    ig.fail_next("list_comments", Unavailable("timeout"))
+    clock.advance(minutes=1)
+    task(sessions)
+    with sessions() as session:
+        assert session.get_one(Connection, account_id).replies_polled_at > restored
+    switch_off()
+    polls(task, sessions, clock)
+    assert len(ig.sent) == 2
+
+    written_after = ig.add_comment(media[0], "price", author_id="17900000000000009")
+    polls(task, sessions, clock)
+    assert [target for _, target, _ in ig.sent[2:]] == [written_after]
+
+
+def test_a_rule_bound_long_after_the_restore_answers_nothing_from_before(
+    settings, client, sessions, account_id, ig, clock, restore, rule_for, switch_off
+):
+    """The post is settled by hand without its id, and named only once the switch is off: the
+    comments of its media are then read as new."""
+    add_post(sessions, account_id, "p", "scheduled", NOW + timedelta(minutes=1))
+    auth = rule_for(post_id="p")
     data = backup_of(settings)
     clock.advance(minutes=1)
     _, media = went_live(ig, clock, minutes_ago=0)
+    with sessions() as session, session.begin():
+        post = session.get_one(Post, "p")
+        post.status, post.external_ref, post.published_at = "published", media, clock.now()
+        bind_to_published(session, post, clock.now())
     ig.add_comment(media, "price")
+    clock.advance(minutes=1)
+    ReplyTask(ig, clock, account_id=account_id)(sessions)
+    assert len(ig.sent) == 1
+    # Another photo, published by hand: the listing cannot tell which one the post is.
+    clock.advance(hours=1)
+    by_hand = ContainerRequest(ContainerKind.IMAGE, url="https://x.test/m", caption="by hand")
+    ig._publish(ig.create_container(by_hand))
+    clock.advance(hours=1)
+
+    restore(data)
+    publish = PublishTask(
+        ig, clock, settings.media_dir, "https://social.test", account_id=account_id, sleep=print
+    )
+    reply = ReplyTask(ig, clock, account_id=account_id)
+    for _ in range(3):
+        clock.advance(minutes=2)
+        publish(sessions)
+        reply(sessions)
+    assert post_of(sessions, "p").status == "outcome_unknown"
+    settled = client.post("/v1/posts/p/resolve", json={"outcome": "published"}, headers=auth)
+    assert settled.status_code == 200, settled.text
+    switch_off()
+    for _ in range(10):
+        clock.advance(minutes=2)
+        publish(sessions)
+        reply(sessions)
+
+    assert post_of(sessions, "p").external_ref == media
+    assert len(ig.sent) == 1
+
+
+def test_a_message_answered_after_the_backup_is_not_answered_again(
+    settings, sessions, account_id, ig, clock, restore, rule_for, switch_off
+):
+    rule_for("message")
+    data = backup_of(settings)
+    clock.advance(minutes=1)
+    ig.add_message("17900000000000001", "price")
     clock.advance(minutes=1)
     ReplyTask(ig, clock, account_id=account_id)(sessions)
     assert len(ig.sent) == 1
 
     restore(data)
+    switch_off()  # at once, without waiting for any poll
     task = ReplyTask(ig, clock, account_id=account_id)
-    clock.advance(minutes=1)
-    task(sessions)
-    with sessions() as session, session.begin():
-        account = session.get_one(Connection, account_id)
-        assert account.replies_polled_at == clock.now()
-        account.kill_switch = False
-    for _ in range(5):
-        clock.advance(minutes=2)
-        task(sessions)
-
+    polls(task, sessions, clock)
     assert len(ig.sent) == 1
+
+    ig.add_message("17900000000000002", "price")
+    polls(task, sessions, clock)
+    assert [target for _, target, _ in ig.sent[1:]] == ["17900000000000002"]
+
+
+def test_an_opt_out_from_before_the_restore_still_counts(
+    settings, sessions, account_id, ig, clock, restore, rule_for, switch_off
+):
+    rule_for("message")
+    data = backup_of(settings)
+    clock.advance(minutes=1)
+    ig.add_message("17900000000000001", "stop")
+    clock.advance(minutes=1)
+
+    restore(data)
+    task = ReplyTask(ig, clock, account_id=account_id)
+    polls(task, sessions, clock, times=1)
+    switch_off()
+    ig.add_message("17900000000000001", "price")
+    polls(task, sessions, clock)
+
+    with sessions() as session:
+        [person] = session.scalars(select(Conversation)).all()
+    assert person.paused_forever is True
+    assert ig.sent == []
 
 
 IN_PROGRESS = {"started_at": NOW - timedelta(minutes=9), "result": "in_progress"}
@@ -767,6 +965,37 @@ def test_the_report_says_whether_the_key_opens_the_credentials(settings, restore
     assert report["secret_key"]["problem"].endswith("secret.key is missing")
     assert report["secret_key"]["unreadable_credentials"] == ["real"]
     assert not settings.secret_key_file.exists()
+
+
+@pytest.mark.usefixtures("with_secrets")
+def test_browsers_signed_in_at_the_time_of_the_backup_are_signed_out(settings, sessions, restore):
+    with sessions() as session, session.begin():
+        session.add(
+            OperatorSession(
+                id_hash=hash_token("cookie"),
+                operator_id=operator.get_operator(session).id,
+                created_at=NOW,
+                expires_at=NOW + timedelta(days=7),
+                last_activity_at=NOW,
+            )
+        )
+    with sessions() as session:
+        assert operator.find_session(session, "cookie", NOW) is not None
+
+    restore(backup_of(settings))
+
+    with sessions() as session:
+        assert operator.find_session(session, "cookie", NOW) is None
+
+
+@pytest.mark.usefixtures("with_secrets")
+def test_a_key_file_that_cannot_be_read_is_reported(settings, restore):
+    settings.secret_key_file.chmod(0)
+
+    report = restore(backup_of(settings))["secret_key"]
+
+    assert "Permission denied" in report["problem"]
+    assert (report["unreadable_credentials"], report["second_factor"]) == (["real"], "unreadable")
 
 
 def restore_later(settings, restore, data):

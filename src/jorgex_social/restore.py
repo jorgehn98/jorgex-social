@@ -3,7 +3,8 @@
 A restored database does not know what was published, answered, revoked or opted out of since the
 backup, and publishing a post twice cannot be undone. So nothing in it may act by itself: every
 account's kill switch is on, a post that may have gone out is left for the listing or a person to
-settle, and what became valid again is reported.
+settle, no rule answers what was written before the restore, and what became valid again is
+reported.
 
 Everything is prepared in a copy next to the live database, which is only written at the very end,
 in one transaction of SQLite's."""
@@ -15,11 +16,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session
 
 from jorgex_social.access import operator
-from jorgex_social.access.models import ApiToken
+from jorgex_social.access.models import ApiToken, OperatorSession
 from jorgex_social.account import audit, crypto, kill_switch
 from jorgex_social.account.credential import unseal
 from jorgex_social.account.models import ActorType, Connection, Outcome
@@ -34,7 +35,7 @@ from jorgex_social.publishing.models import (
     PublishAttempt,
 )
 from jorgex_social.publishing.worker import ACTIVE
-from jorgex_social.replies.models import Delivery, DeliveryStatus, Reason
+from jorgex_social.replies.models import Delivery, DeliveryStatus, Reason, Rule
 
 CAUSE = {"cause": "restored"}
 # What SQLite keeps next to a database.
@@ -43,6 +44,11 @@ SIDE_FILES = ("-wal", "-shm", "-journal")
 
 class RestoreError(RuntimeError):
     pass
+
+
+class NotFinished(RestoreError):
+    """It stopped while taking the place of the live database, so that one may have changed. The
+    message says where everything is."""
 
 
 def receive(source: BinaryIO, path: Path) -> str:
@@ -111,6 +117,11 @@ def stop_everything(session: Session, settings: Settings, now: datetime) -> dict
         .where(Delivery.status == DeliveryStatus.PENDING)
         .values(status=DeliveryStatus.SKIPPED, reason=Reason.KILL_SWITCH, finished_at=now)
     ).rowcount
+    # What was written before may have been answered already. Not left to a poll with the switch on:
+    # one can miss a media, and a rule waiting for a post reads its comments again once bound.
+    session.execute(update(Rule).where(Rule.active.is_(True)).values(activated_at=now))
+    # Those closed since the backup would open again, even after a change of password.
+    session.execute(delete(OperatorSession))
     session.flush()
     return {
         "accounts": accounts,
@@ -212,7 +223,7 @@ def _key_check(session: Session, path: Path) -> dict[str, Any]:
     problem, key = None, None
     try:
         key = crypto.load_key(path)
-    except crypto.SecretKeyError as exc:
+    except (crypto.SecretKeyError, OSError) as exc:
         # Not load_key's advice to run `migrate`, whose new key would open nothing here.
         problem = str(exc) if path.exists() else f"the secret key file {path} is missing"
 
@@ -263,19 +274,35 @@ def put_in_place(prepared: Path, live: Path, now: datetime) -> dict[str, Any]:
         kept.touch(0o600, exist_ok=False)
         try:
             _copy(live, kept)
-            _copy(prepared, live)
         except BaseException:
-            kept.unlink()
+            kept.unlink()  # half written
             raise
+        # From here on it is never deleted: an interruption can arrive with the copy already done,
+        # and this is then all that is left of the previous database.
+        try:
+            _copy(prepared, live)
+        except (sqlite3.Error, OSError, KeyboardInterrupt) as exc:
+            raise NotFinished(
+                f"{str(exc) or 'interrupted'}\nThe live database is either as it was or already "
+                f"restored, never in between, and the previous one is in {kept}. Run restore again "
+                "before you start the services."
+            ) from None
     else:
         # One file, with nothing pending in a WAL.
         with closing(sqlite3.connect(prepared)) as db:
             db.execute("PRAGMA journal_mode=DELETE")
-        for suffix in (*SIDE_FILES, ""):
-            left = live.with_name(live.name + suffix)
-            if left.exists():
-                left.rename(kept.with_name(kept.name + suffix)).chmod(0o600)
-        prepared.replace(live)
+        try:
+            for suffix in (*SIDE_FILES, ""):
+                left = live.with_name(live.name + suffix)
+                if left.exists():
+                    left.rename(kept.with_name(kept.name + suffix)).chmod(0o600)
+            prepared.replace(live)
+        except (OSError, KeyboardInterrupt) as exc:
+            raise NotFinished(
+                f"{str(exc) or 'interrupted'}\nThe live database was missing or damaged, what was "
+                f"left of it may be in {kept} by now, and the backup may not be in its place. Run "
+                "restore again before you start the services, which would create an empty one."
+            ) from None
     return {
         "previous_database": str(kept) if exists else None,
         "previous_database_damaged": damaged,
