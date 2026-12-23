@@ -4,8 +4,12 @@ import getpass
 import json
 import logging
 import signal
+import sqlite3
 import sys
 import threading
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from dataclasses import replace
 from datetime import timedelta
 from importlib import resources
 
@@ -35,7 +39,7 @@ from jorgex_social.instagram.client import InstagramClient
 from jorgex_social.instagram.errors import InstagramError
 from jorgex_social.instagram.fake import FakeInstagram
 from jorgex_social.oauth import store as oauth
-from jorgex_social.publishing.models import AttemptResult, PublishAttempt
+from jorgex_social.publishing.models import AttemptResult, Post, PostStatus, PublishAttempt
 from jorgex_social.publishing.worker import (
     SIMULATED_PUBLIC_URL,
     STALE_ATTEMPT,
@@ -76,14 +80,15 @@ def current_revision(settings: Settings) -> str | None:
 
 
 def migrate(settings: Settings) -> None:
-    current_revision(settings)  # exits if a newer version migrated the database
-    command.upgrade(alembic_config(settings), "head")
-    if ensure_key(settings.secret_key_file):
-        log.warning(
-            "created the secret key that encrypts the stored credential; back it up separately "
-            "from the database backups",
-            extra={"path": str(settings.secret_key_file)},
-        )
+    with acquire_migration_lock(settings):
+        current_revision(settings)  # exits if a newer version migrated the database
+        command.upgrade(alembic_config(settings), "head")
+        if ensure_key(settings.secret_key_file):
+            log.warning(
+                "created the secret key that encrypts the stored credential; back it up "
+                "separately from the database backups",
+                extra={"path": str(settings.secret_key_file)},
+            )
 
 
 def parse_grants(values: list[str]) -> dict[str, str]:
@@ -295,31 +300,112 @@ def acquire_worker_lock(settings: Settings):
     return lock
 
 
+def acquire_migration_lock(settings: Settings):
+    """One command at a time changes the schema: this waits for the other to end. Alembic works
+    out its steps once, so a `migrate` in the middle of a downgrade would cross it. Keep the
+    returned file open while it lasts."""
+    settings.database_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = settings.database_path.with_name(settings.database_path.name + ".migrate.lock").open("a")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
+@contextmanager
+def temporary_database(settings: Settings) -> Iterator[Settings]:
+    """The settings of a database that does not exist yet, next to the real one, removed at the
+    end with whatever SQLite left by it. Hold the migration lock: the name is always the same, so
+    that the next run removes what a killed one left."""
+    path = settings.database_path.with_name(settings.database_path.name + ".tmp")
+
+    def remove() -> None:
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            path.with_name(path.name + suffix).unlink(missing_ok=True)
+
+    remove()
+    try:
+        yield replace(settings, database_path=path)
+    finally:
+        remove()
+
+
+# The earliest revision `downgrade` goes back to.
+FLOOR = "0014"
+# A migration that refuses, rows the earlier schema cannot hold, or no room on the disk.
+DOWNGRADE_ERRORS = (RuntimeError, DBAPIError, sqlite3.Error)
+
+
+def _reason(exc: Exception) -> object:
+    """SQLite's own message, without the statement or its values."""
+    return exc.orig if isinstance(exc, DBAPIError) else exc
+
+
+def posts_in_doubt(settings: Settings) -> list[str]:
+    """The posts that may be live already, of every account."""
+    sessions = make_sessionmaker(make_engine(settings, write=False))
+    in_doubt = Post.status.in_((PostStatus.PUBLISHING, PostStatus.OUTCOME_UNKNOWN))
+    with sessions() as session:
+        return list(session.scalars(select(Post.id).where(in_doubt).order_by(Post.id)))
+
+
+def check_downgrade(settings: Settings, revision: str) -> str:
+    """The revision the database leaves, when it can go back to `revision`. Exits when it cannot."""
+    current = current_revision(settings)
+    script = ScriptDirectory.from_config(alembic_config(settings))
+
+    def before(upper: str | None) -> set[str]:
+        return {r.revision for r in script.iterate_revisions(upper or "base", "base")} - {upper}
+
+    if revision not in before(current):
+        raise SystemExit(
+            f"error: {revision!r} is not a revision earlier than the database's, {current}"
+        )
+    if revision in before(FLOOR):
+        raise SystemExit(
+            f"error: downgrade does not go below {FLOOR}: further back it would drop who opted out "
+            "and which comments were already answered"
+        )
+    if in_doubt := posts_in_doubt(settings):
+        raise SystemExit(
+            f"error: {len(in_doubt)} post(s) are publishing or outcome_unknown, and an earlier "
+            "version can publish them again. Start this version, let them finish or resolve them, "
+            f"and downgrade again: {', '.join(in_doubt)}"
+        )
+    return current
+
+
+def rehearse_downgrade(settings: Settings, revision: str) -> None:
+    """The whole way down on a copy: a step can refuse after others are done, and what those
+    dropped would not come back."""
+    with temporary_database(settings) as scratch:
+        with (
+            closing(sqlite3.connect(settings.database_path, timeout=30)) as live,
+            closing(sqlite3.connect(scratch.database_path)) as copy,
+        ):
+            live.backup(copy)
+        command.downgrade(alembic_config(scratch), revision)
+
+
 def cmd_downgrade(args: argparse.Namespace, settings: Settings) -> None:
     """Takes the database back to what an earlier version needs. It runs from the newer version,
-    the only one that has the migrations to undo. Each one is undone whole or not at all, so a
-    refusal halfway leaves the database at the last revision reached."""
+    the only one that has the migrations to undo."""
     if not settings.database_path.exists():
         raise SystemExit(f"error: there is no database at {settings.database_path}")
-    config = alembic_config(settings)
-    with acquire_worker_lock(settings):
-        current = current_revision(settings)
-        down_from_current = ScriptDirectory.from_config(config).iterate_revisions(
-            current or "base", "base"
-        )
-        if args.revision not in {r.revision for r in down_from_current} - {current}:
-            raise SystemExit(
-                f"error: {args.revision!r} is not a revision earlier than the database's, {current}"
-            )
+    with acquire_worker_lock(settings), acquire_migration_lock(settings):
         try:
-            command.downgrade(config, args.revision)
-        # A migration that refuses, or rows the earlier schema cannot hold. `orig` is SQLite's own
-        # message, without the statement or its values.
-        except (RuntimeError, DBAPIError) as exc:
-            reason = exc.orig if isinstance(exc, DBAPIError) else exc
+            current = check_downgrade(settings, args.revision)
+            rehearse_downgrade(settings, args.revision)
+        except DOWNGRADE_ERRORS as exc:
             raise SystemExit(
-                f"error: {reason}\nNothing is half done: the database is at revision "
-                f"{current_revision(settings)}, and `jorgex-social migrate` takes it back up."
+                f"error: {_reason(exc)}\nEverything is tried first on a temporary copy next to the "
+                "database, which needs room for it: the database was not touched."
+            ) from None
+        try:
+            command.downgrade(alembic_config(settings), args.revision)
+        except DOWNGRADE_ERRORS as exc:
+            raise SystemExit(
+                f"error: {_reason(exc)}\nIt worked on a copy, so check that both services are "
+                "stopped and the disk has room. Nothing is half done: the database is at revision "
+                f"{current_revision(settings)}."
             ) from None
     print(json.dumps({"from": current, "to": args.revision}))
 

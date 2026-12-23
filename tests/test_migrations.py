@@ -7,7 +7,7 @@ import sys
 import threading
 from contextlib import closing
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from alembic import command
@@ -997,6 +997,77 @@ def test_downgrading_one_credential_one_account_stops_when_it_could_not_come_bac
         command.downgrade(config, "0016")
 
     assert _dump(settings) == before
+
+
+def _two_accounts(db) -> None:
+    db.executemany(
+        "INSERT INTO connections (id, network, external_account_id, username, status)"
+        " VALUES (?, ?, '1784', 'account', 'ok')",
+        [("sim", "simulation"), ("real", "instagram")],
+    )
+
+
+def _credential(db, kind: str, account: str, *, created: str, revoked: str | None) -> None:
+    if kind == "token":
+        db.execute(
+            "INSERT INTO api_tokens (id, name, account_id, prefix, hash, permissions, created_at,"
+            " revoked_at) VALUES ('t', 'agent', ?, 'jxs_1', 'h', '{}', ?, ?)",
+            (account, created, revoked),
+        )
+        return
+    db.execute("INSERT INTO oauth_clients (id, info, created_at) VALUES ('client', '{}', 'now')")
+    db.execute(
+        "INSERT INTO oauth_grants (id, client_id, account_id, permissions, resource, created_at,"
+        " revoked_at) VALUES ('g', 'client', ?, '{}', 'https://social.example.com/mcp', ?, ?)",
+        (account, created, revoked),
+    )
+
+
+def _days_ago(days: int) -> str:
+    return (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec="microseconds")
+
+
+@pytest.mark.parametrize(("kind", "days"), [("token", 200), ("grant", 89)])
+def test_downgrading_stops_when_a_credential_would_come_back_on_another_account(
+    settings, kind, days
+):
+    """Upgrading again binds them all to the real account, the simulation's too."""
+    config = alembic_config(settings)
+    command.downgrade(config, "0017")
+    with closing(sqlite3.connect(settings.database_path)) as db, db:
+        _two_accounts(db)
+        _credential(db, kind, "sim", created=_days_ago(days), revoked=None)
+    before = _dump(settings)
+
+    with pytest.raises(RuntimeError, match="1 API token.*another account.*revoke"):
+        command.downgrade(config, "0016")
+
+    assert _dump(settings) == before
+
+
+@pytest.mark.parametrize(
+    ("kind", "account", "days", "revoked"),
+    [
+        ("token", "real", 200, None),
+        ("token", "sim", 200, "2026-12-01"),
+        ("grant", "real", 1, None),
+        ("grant", "sim", 1, "2026-12-01"),
+        ("grant", "sim", 91, None),  # over: a grant lasts 90 days
+    ],
+)
+def test_downgrading_goes_on_with_credentials_that_come_back_harmless(
+    settings, kind, account, days, revoked
+):
+    config = alembic_config(settings)
+    command.downgrade(config, "0017")
+    with closing(sqlite3.connect(settings.database_path)) as db, db:
+        _two_accounts(db)
+        _credential(db, kind, account, created=_days_ago(days), revoked=revoked)
+
+    command.downgrade(config, "0016")
+
+    with closing(sqlite3.connect(settings.database_path)) as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [("0016",)]
 
 
 @pytest.mark.parametrize("ids", [("a", "b"), ("b", "a")])

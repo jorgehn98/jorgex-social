@@ -70,6 +70,7 @@ jobs:
             docker compose run --rm api python -c "import sqlite3; print(sqlite3.connect('/data/jorgex-social.db').execute('SELECT version_num FROM alembic_version').fetchone()[0])"
           }
           timeout 120 docker compose stop
+          test "$(docker compose run --rm api python -c "import sqlite3; print(sqlite3.connect('/data/jorgex-social.db').execute('SELECT id, status FROM posts WHERE status IN (\'publishing\', \'outcome_unknown\')').fetchall())")" = "[]"
           docker compose run --rm api jorgex-social downgrade "$earlier"
           test "$(revision)" = "$earlier"
           docker compose up -d --build --wait --wait-timeout 180
