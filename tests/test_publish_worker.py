@@ -496,8 +496,13 @@ def test_one_answer_is_enough_to_settle_a_live_post(api, task, sessions, ig, ope
     assert post["external_ref"] == (live.id if operation == "container_status" else None)
 
 
-def test_nothing_is_published_again_without_a_listing_to_look_at(
-    api, task, sessions, ig, clock, publishes
+@pytest.mark.parametrize(
+    "answer",
+    [(503, b""), (200, b""), (200, b'{"data": [], "paging": {"next": "n"}}')],
+    ids=["down", "empty body", "more pages and no cursor"],
+)
+def test_nothing_is_published_again_without_a_whole_listing_to_look_at(
+    api, task, sessions, ig, clock, publishes, answer
 ):
     ig.live_reads_finished = True
     post_id = api.post()
@@ -505,10 +510,7 @@ def test_nothing_is_published_again_without_a_listing_to_look_at(
     ig.fail_next("publish", Unavailable("lost"), after=True)
     listing = ig.list_media
 
-    def down(max_items=None):
-        raise Unavailable("down")
-
-    ig.list_media = down
+    ig.list_media = InstagramClient("t", "1", transport=lambda *_: answer).list_media
     task(sessions)
     work(task, sessions, clock, minutes=10)
     assert api.get(post_id)["status"] == "outcome_unknown"
@@ -2209,6 +2211,27 @@ def test_failed_posts_keep_an_incident_open_until_scheduled_again_or_deleted(
     assert client.delete(f"/v1/posts/{second}", headers=headers).status_code == 200
     watcher(sessions)
     assert incidents()[0]["closed_at"] is not None
+
+
+def test_a_post_live_without_its_caption_stays_published_and_is_not_sent_again(
+    api, task, sessions, ig, clock, account_id
+):
+    post_id = api.post(caption="A reel #ai")
+    api.publish_now(post_id)
+    task(sessions)
+    ig.set_caption(api.get(post_id)["external_ref"], None)
+    before = api.get(post_id)
+
+    SnapshotTask(ig, clock, account_id=account_id)(sessions)
+    clock.advance(hours=1)
+    task(sessions)
+
+    with sessions() as session:
+        [incident] = session.scalars(select(ChannelIncident)).all()
+    assert (incident.type, incident.detail) == ("caption_missing", {"post_ids": [post_id]})
+    assert api.get(post_id) == before
+    assert before["status"] == "published"
+    assert len(published(ig)) == 1
 
 
 def test_worker_transitions_are_audited_as_system(api, task, sessions, ig):

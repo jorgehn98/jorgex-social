@@ -341,15 +341,22 @@ class InstagramClient:
 
     def _pages(self, path: str, params: dict[str, Any]):
         """Every item of a paged listing, page by page, following the cursor (never paging.next,
-        whose URL would carry the token)."""
+        whose URL would carry the token). A listing Instagram does not give whole is Unavailable,
+        never a shorter one: callers take what is missing from it as not on the account. A caller
+        that stops early never asks for the rest, so it does not need its cursor."""
         after = None
         while True:
             page = self._call("GET", path, {**params, "limit": PAGE_SIZE, "after": after})
-            yield from page.get("data", [])
+            data = page.get("data") if isinstance(page, dict) else None
+            if not isinstance(data, list):
+                raise Unavailable("Instagram API listing without 'data'")
+            yield from data
             paging = page.get("paging") or {}
-            after = (paging.get("cursors") or {}).get("after")
-            if "next" not in paging or not after:
+            if "next" not in paging:
                 return
+            after = (paging.get("cursors") or {}).get("after")
+            if not after:
+                raise Unavailable("Instagram API listing with more pages and no cursor")
 
     def list_comments(self, media_id: str) -> list[Comment]:
         return _parsed(

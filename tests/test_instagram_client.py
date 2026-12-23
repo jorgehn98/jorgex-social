@@ -295,6 +295,57 @@ def test_list_media_respects_max_items():
     assert len(transport.calls) == 1
 
 
+MEDIA_ITEM = {"id": "1", "timestamp": "2026-10-01T10:00:00+0000"}
+CONVERSATION_ITEM = {"id": "1", "updated_time": "2026-10-01T10:00:00+0000"}
+LISTINGS = [
+    pytest.param(lambda ig: ig.list_media(), MEDIA_ITEM, id="media"),
+    pytest.param(lambda ig: ig.list_comments("m1"), MEDIA_ITEM, id="comments"),
+    pytest.param(lambda ig: ig.list_conversations(), CONVERSATION_ITEM, id="conversations"),
+]
+
+
+@pytest.mark.parametrize(("listing", "item"), LISTINGS)
+@pytest.mark.parametrize(
+    "answer",
+    [
+        (200, b""),
+        (302, b""),
+        (200, b"null"),
+        (200, {"paging": {}}),
+        (200, {"data": None}),
+    ],
+    ids=["empty body", "redirect", "null", "no data", "null data"],
+)
+def test_a_page_without_data_is_not_the_end_of_a_listing(listing, item, answer):
+    first = {"data": [item], "paging": {"cursors": {"after": "A"}, "next": "n"}}
+
+    with pytest.raises(Unavailable):
+        listing(client(answer)[0])
+    with pytest.raises(Unavailable):
+        listing(client((200, first), answer)[0])
+
+
+@pytest.mark.parametrize(("listing", "item"), LISTINGS)
+@pytest.mark.parametrize("paging", [{"next": "n"}, {"next": "n", "cursors": {"before": "B"}}])
+def test_a_listing_with_more_pages_and_no_cursor_is_incomplete(listing, item, paging):
+    with pytest.raises(Unavailable):
+        listing(client((200, {"data": [item], "paging": paging}))[0])
+
+
+@pytest.mark.parametrize(("listing", "item"), LISTINGS)
+def test_an_empty_listing_is_an_answer(listing, item):
+    assert listing(client((200, {"data": []}))[0]) == []
+
+
+def test_a_listing_that_stops_early_does_not_need_the_next_cursor():
+    media = {"data": [MEDIA_ITEM], "paging": {"next": "n"}}
+    conversations = {"data": [CONVERSATION_ITEM], "paging": {"next": "n"}}
+
+    assert [m.id for m in client((200, media))[0].list_media(max_items=1)] == ["1"]
+    since = datetime(2026, 10, 2, tzinfo=UTC)
+    assert client((200, conversations))[0].list_conversations(since=since) == []
+
+
 def test_missing_metric_is_absent_not_zero():
     ig, transport = client(
         (
