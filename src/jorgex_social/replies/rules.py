@@ -149,18 +149,25 @@ def _invisible(char: str) -> bool:
     return unicodedata.category(char) == "Cf" or "\ufe00" <= char <= "\ufe0f"
 
 
+# Emoji made from a digit, a sign or a letter: keycaps such as 1️⃣, and ℹ️.
+_TEXT_EMOJI = re.compile("[0-9#*]\ufe0f?\u20e3|\u2139")
+
+
 def _is_edge_mark(char: str) -> bool:
-    # Me: the key drawn around the character in emoji such as #️⃣.
-    category = unicodedata.category(char)
-    return char.isspace() or category[0] in "PS" or category == "Me"
+    return char.isspace() or unicodedata.category(char)[0] in "PS"
+
+
+def _trim(text: str) -> str:
+    return text.strip("".join(filter(_is_edge_mark, text)))
 
 
 def opt_out_form(text: str) -> str:
     """`text` normalized and without punctuation or symbols at its ends, as people write "stop."
     or "¡baja!". Inside it only invisible characters go, so "stop it" stays different from "stop".
     Rules keep them: in Persian, for one, they separate the parts of a word."""
-    normalized = normalize("".join(c for c in text if not _invisible(c)))
-    return normalized.strip("".join(filter(_is_edge_mark, normalized)))
+    visible = "".join(c for c in _TEXT_EMOJI.sub(" ", text) if not _invisible(c))
+    # Before normalizing too: it turns some symbols, such as ™, into letters.
+    return _trim(normalize(_trim(visible)))
 
 
 def _hit(mode: str, text: str, keyword: str) -> bool:

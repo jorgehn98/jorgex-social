@@ -875,11 +875,10 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         to their comments are too, but only when Instagram uses the same id for a comment's author
         and a message's sender: seen matching in one test, not documented by Meta. With the webhook
         configured, a conversation also pauses for a while on its own when the account answers it by
-        hand, but only if list_conversations already has that person and no automatic reply went
-        to them in the last two minutes: writing first to someone who has not written pauses
-        nothing, and a rule can still answer them. A conversation paused for
-        good, as an opt-out is, refuses until with invalid_state: only resume_conversation ends
-        it."""
+        hand, but only if list_conversations already has that person and no rule answered their
+        messages in the last two minutes: writing first to someone who has not written pauses
+        nothing, and a rule can still answer them. A conversation paused for good, as an opt-out is,
+        refuses until with invalid_state: only resume_conversation ends it."""
         body = {"until": until, "forever": forever}
         return call(
             "POST",

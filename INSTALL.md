@@ -573,9 +573,9 @@ Meta.
 That automatic pause needs a stored conversation, one in `GET /v1/conversations`. If you write first
 to someone who has not sent the account a message the service has read (they only commented, say, or
 wrote before you installed it), nothing is paused, and their answer or next comment can still fire a
-rule. Once they have written, your next message by hand does pause, unless an automatic reply went to
-them less than two minutes before: Meta's echo is then taken as that reply's, so write again later or
-pause by hand.
+rule. Once they have written, your next message by hand does pause, unless an automatic answer to their
+messages went out less than two minutes before, or a private reply is being sent at that moment:
+Meta's echo may then be that reply's, so write again later or pause by hand.
 
 Two kinds of comment do not come from your own posts as they are:
 
