@@ -570,6 +570,24 @@ to that person's comments, but only when Instagram uses the same id for a commen
 message's sender: seen matching in one test on an account with Instagram login, not documented by
 Meta.
 
+That automatic pause needs a stored conversation, one in `GET /v1/conversations`. If you write first
+to someone who has not sent the account a message the service has read (they only commented, say, or
+wrote before you installed it), nothing is paused, and their answer or next comment can still fire a
+rule. Once they have written, your next message by hand does pause, unless an automatic answer to their
+messages went out less than two minutes before, or a private reply is being sent at that moment:
+Meta's echo may then be that reply's, so write again later or pause by hand.
+
+Two kinds of comment do not come from your own posts as they are:
+
+- **Ads made from a post.** They have a media id of their own. When Meta's notification also names the
+  original post (`original_media_id`), the comment counts as one on that post and its rule answers.
+  Meta often leaves it out, by developers' reports, and it is not confirmed that it sends it with
+  Instagram login. Without it only a rule for every post can answer, and polling is not expected to
+  find the comment, so check the comments of your ads yourself.
+- **Mentions.** A comment that mentions your account on someone else's post is notified as a comment
+  too. It reaches a rule for every post, never one tied to a post. What Instagram answers when the
+  rule replies to one is not verified; if that matters, tie your rules to your posts.
+
 ## When a post does not go out on time
 
 - **Late.** The worker does one thing at a time, so a long video can hold back the next posts. One
@@ -623,7 +641,9 @@ too, within the 24-hour public and 7-day private windows.
 
 - It does not work for a post published by hand in the Instagram app: add `media_ref` to the rule
   afterwards.
-- Comments from before the rule's activation are never answered.
+- Comments from before the rule's activation are never answered. Moving an active rule to another post,
+  or to every post, sets `activated_at` to that moment, so comments written before the change are not
+  answered either. Sending the post it already has does not.
 - Deleting the post (`DELETE /v1/posts/{id}`, only for draft, cancelled or failed posts) archives
   the rule, since it could never fire.
 - `post_id` applies to comment rules only, and is refused for stories and cancelled posts. A rule whose
@@ -640,6 +660,9 @@ Too many automatic replies can get an Instagram account restricted, so they are 
 
 - A rule answers one person once per post, however many times they repeat the keyword. A later
   comment on another post, or one matching another rule, is answered.
+- A rule answers one person's direct messages at most once every
+  `JORGEX_SOCIAL_REPLY_COOLDOWN_MINUTES` (60). Here and in the previous point, a reply that Instagram
+  refused does not count, since nothing went out, and one that ended as `unknown` does.
 - At most `JORGEX_SOCIAL_REPLIES_PER_MINUTE` (12) replies go out in any minute, per account. The rest
   stay pending and the worker continues on later passes, oldest first.
 - At most `JORGEX_SOCIAL_HOURLY_PRIVATE_REPLY_CAP` (500) private replies go out in any hour, per
@@ -650,12 +673,14 @@ Too many automatic replies can get an Instagram account restricted, so they are 
   no hourly cap: Meta allows 100 a second, and the per-minute pace holds them. A reply over a cap is
   not skipped: it stays pending and goes out once enough of the last hour has passed, oldest first,
   unless its window (24 hours for a public reply or a message, 7 days for a private reply) closes
-  first. Each kind waits on its own cap: reaching one does not hold the others.
+  first or the account's kill switch is turned on meanwhile. Each kind waits on its own cap:
+  reaching one does not hold the others.
 - A public reply not sent within 24 hours of the comment is skipped.
 - A direct message that is exactly one of `JORGEX_SOCIAL_OPT_OUT_WORDS` (`stop`, `unsubscribe`,
   `baja`) silences that person for good, as Meta's Developer Policies (5.2b) ask to respect opt-outs
-  immediately. Case, accents and punctuation or symbols at either end are ignored, so "Stop!" counts,
-  but the rest of the message must match exactly, so "stop it" and "please stop by the store" do not.
+  immediately. Case, accents, invisible characters and punctuation, symbols or emoji at either end are
+  ignored, so "Stop!" and "stop ❤️" count, but the rest of the message must match exactly, so
+  "stop it" and "please stop by the store" do not.
   Nothing is sent back, not even a confirmation, and no rule fires. Replies already pending end as `paused`; those to the
   person's comments only if Instagram uses the same id for a comment's author and a message's sender:
   seen matching in one test on an account with Instagram login, not documented by Meta. The person shows as `paused_forever` in `GET /v1/conversations`, with
@@ -688,7 +713,10 @@ If Instagram reports an account as restricted (error code 368, or code and subco
 100/2534029, 613/2018338, 4/2207051, 9/2018352 or 25/2207050), the service stops work on that
 account alone: its kill switch turns on and its incident
 `account_restricted` opens with the code and subcode. The other accounts keep running. Scheduled
-posts wait and replies due meanwhile are skipped for good. Check the account in Instagram, deal with
+posts wait and replies due meanwhile are skipped for good. Turning the switch off skips whatever
+reply is still waiting, even one held by a cap since before it turned on; only one already being
+sent is left alone. A comment or message the service first reads after that is answered as usual,
+even if it was written while the switch was on. Check the account in Instagram, deal with
 the cause, and only then turn that account's switch off with `PUT /v1/account/kill-switch` using a
 token of that account, which closes the incident. If Instagram refuses again, both come back.
 

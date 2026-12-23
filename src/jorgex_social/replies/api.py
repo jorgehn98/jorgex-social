@@ -195,7 +195,8 @@ def create_rule(body: RuleIn, request: Request, session: SessionDep, account: Ac
     automation users report as risky; it blocks nothing. A comment rule can name a post of this
     service instead of a `media_ref`: with `post_id` it waits, answering nothing, until the post
     is published, and then answers on it alone. With `expires_at`, a future time, the rule matches
-    nothing from then on and the worker deactivates it."""
+    nothing from then on and the worker deactivates it. A comment on an ad made from the rule's
+    post counts only when Meta's notification names the original post, which it often does not."""
     _check(body.channel, body.media_ref, body.content, body.post_id)
     media_ref = body.media_ref
     if body.post_id is not None:
@@ -256,7 +257,9 @@ def update_rule(
     """Edit a rule; only the fields given change, and `media_ref: null` makes it apply to every
     post, ending any link to a post as well. `post_id` ties it to a post, replacing any
     `media_ref`; a value in `media_ref` ends that link. An active rule stays active and answers
-    with the new content from now on. `public_replies` needs at least 5 variants, and
+    with the new content from now on. Moving an active rule to another post, or to every post, sets
+    `activated_at` to now, so comments written before the change are not answered; sending the post
+    it already has does not. `public_replies` needs at least 5 variants, and
     `private_replies` at least 3, that differ in more than case, accents or spacing, or none at
     all: this service's own floor, not a Meta rule.
     A rule stored with fewer keeps answering, but any edit, even of its name alone, gets that same
@@ -285,6 +288,10 @@ def update_rule(
     if "priority" in fields:
         rule.priority = body.priority
     if rescoped:
+        # Compared by the post they lead to, so naming the same one another way changes nothing.
+        moved = (media_ref or body.post_id) != (rule.media_ref or rule.post_id)
+        if rule.active and moved:
+            rule.activated_at = now
         rule.media_ref, rule.post_id = media_ref, body.post_id
     if "expires_at" in fields:
         rule.expires_at = _expiry(body.expires_at, now)
@@ -470,7 +477,9 @@ def list_deliveries(
     per-minute pace or an hourly cap holds it back. `reason` is one of: `kill_switch`, `paused`,
     `window_closed` (past the private reply's 7 days, the message's 24 hours or the public
     reply's 24 hours),
-    `cooldown`, `already_answered` (this rule already answered this person on this post),
+    `cooldown` (this rule answered this person's messages a moment ago), `already_answered` (this
+    rule already answered this person on this post; neither counts a `refused` reply, and both
+    count an `unknown` one),
     `hourly_cap` (only on older replies: a reply over a cap now waits as `pending`), `refused` or
     `unknown`."""
     query = select(Delivery).where(Delivery.account_id == account)
@@ -496,9 +505,9 @@ def list_conversations(
     limit: Limit = 100,
     offset: Offset = 0,
 ):
-    """People who wrote by direct message, most recent first, with their window and pause. A
-    person who sent an opt-out word shows as `paused_forever`; the audit log has
-    `conversation.opted_out` for them."""
+    """People who wrote by direct message, most recent first, with their window and pause.
+    `paused=true` lists those paused now and `paused=false` everyone else. A person who sent an
+    opt-out word shows as `paused_forever`; the audit log has `conversation.opted_out` for them."""
     query = (
         select(Conversation)
         .where(Conversation.account_id == account)
@@ -506,7 +515,10 @@ def list_conversations(
     )
     if paused is not None:
         now = request.app.state.clock.now()
-        is_paused = Conversation.paused_forever.is_(True) | (Conversation.paused_until > now)
+        # Without the null check, "not paused" would leave out everyone with no `paused_until`.
+        is_paused = Conversation.paused_forever.is_(True) | (
+            Conversation.paused_until.is_not(None) & (Conversation.paused_until > now)
+        )
         query = query.where(is_paused if paused else ~is_paused)
     query = query.order_by(Conversation.last_user_message_at.desc(), Conversation.id.desc())
     return session.scalars(query.limit(limit).offset(offset)).all()

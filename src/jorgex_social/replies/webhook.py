@@ -112,13 +112,21 @@ def _comment(value: Any, sent_at: datetime) -> tuple[str, Comment] | None:
     Both are read. UNVERIFIED: whether Instagram Login sends `parent_id` for a reply to a
     comment, as the Unified Login example documents; replies are skipped when it is there, as
     polling only reads top-level comments. The payload has no comment time, so the time Meta
-    sent the notification stands in for it."""
+    sent the notification stands in for it.
+
+    On an ad made from a post, `media.id` is the ad's own media and `original_media_id` the post,
+    which is what rules name. Meta often leaves the second out, and it is UNVERIFIED that Instagram
+    Login sends it."""
     if not isinstance(value, dict) or value.get("parent_id") is not None:
         return None
     comment_id = _str_id(value.get("id")) or _str_id(value.get("comment_id"))
     author = value.get("from")
     media = value.get("media")
-    media_id = _str_id(media.get("id")) if isinstance(media, dict) else None
+    media_id = (
+        _str_id(media.get("original_media_id")) or _str_id(media.get("id"))
+        if isinstance(media, dict)
+        else None
+    )
     if comment_id is None or media_id is None:
         return None
     text = value.get("text")

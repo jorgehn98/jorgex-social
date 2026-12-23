@@ -613,7 +613,9 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         A human checks that first and asks for it.
 
         On: the service stops writing to the network for that account (no publishing, no replies);
-        scheduled posts stay scheduled and replies due meanwhile are skipped for good. Off: due
+        scheduled posts stay scheduled and replies due meanwhile are skipped for good. Off: replies
+        still waiting are skipped too, even those held by a cap since before it turned on, except
+        one already being sent; a comment or message first read afterwards is answered as usual. Due
         posts publish, an outcome_unknown post may get its one retry (see get_post), and
         active rules answer again on the real account, unless the service runs in simulation. Posts
         past their grace window fail as missed_schedule, and a post whose containers were being made
@@ -770,9 +772,12 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         the 24-hour public and 7-day private windows. A post published with no media id leaves the
         rule waiting with the warning post_without_media_id: set its media_ref with update_rule. A
         post published by hand in the Instagram app never binds: add its media_ref afterwards with
-        update_rule. Comments from before activation are not answered either way. A story cannot be
-        linked, and a linked post edited into a story gets the warning post_is_a_story, because the
-        rule answers nothing on it.
+        update_rule. Comments from before activation, or from before that update, are not answered.
+        A story cannot be linked, and a linked post edited into a story gets the warning
+        post_is_a_story, because the rule answers nothing on it.
+
+        Ads: a comment on an ad made from the rule's post counts only when Meta's notification names
+        the original post, which it often does not.
         """
         body = {
             "name": name,
@@ -815,8 +820,10 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         ] = None,
     ) -> str:
         """Edit a rule; only the fields given change. An active rule keeps answering, with the new
-        content from now on. Archived rules cannot be edited. A rule deactivated because it expired
-        stays inactive: give it a later expires_at, or clear it, and activate_rule again.
+        content from now on. Moving an active rule to another post, or to every post, sets its
+        activated_at to now, so comments written before the change are not answered; sending the
+        post it already has does not. Archived rules cannot be edited. A rule deactivated because it
+        expired stays inactive: give it a later expires_at, or clear it, and activate_rule again.
 
         public_replies needs at least 5 variants and private_replies at least 3, that differ in more
         than case, accents or spacing, or none at all: this service's own floor, not a Meta rule. A
@@ -868,8 +875,10 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         to their comments are too, but only when Instagram uses the same id for a comment's author
         and a message's sender: seen matching in one test, not documented by Meta. With the webhook
         configured, a conversation also pauses for a while on its own when the account answers it by
-        hand. A conversation paused for good, as an opt-out is, refuses until with invalid_state:
-        only resume_conversation ends it."""
+        hand, but only if list_conversations already has that person and no rule answered their
+        messages in the last two minutes: writing first to someone who has not written pauses
+        nothing, and a rule can still answer them. A conversation paused for good, as an opt-out is,
+        refuses until with invalid_state: only resume_conversation ends it."""
         body = {"until": until, "forever": forever}
         return call(
             "POST",
@@ -923,7 +932,9 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         """Automatic replies, newest first: what was sent, or why not. sent means Instagram accepted
         the reply, not that it was delivered. Replies go out at a limited pace per minute, and
         public ones have their own, lower hourly cap, so a pending one may simply be waiting.
-        already_answered: each rule answers a person once per post. window_closed includes public
+        already_answered: each rule answers a person once per post. cooldown: the rule answered that
+        person's messages a moment ago. Neither counts a refused reply, and both count an unknown
+        one, which may have gone out. window_closed includes public
         replies, which expire 24 hours after the comment. hourly_cap appears only on older replies:
         a reply over a cap now waits as pending."""
         query = {
@@ -940,13 +951,13 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         paused: bool | None = None, limit: Limit = None, offset: Offset = None
     ) -> str:
         """People who wrote by direct message, most recent first, with their 24-hour window and
-        pause.
+        pause. paused true lists those paused now; false, everyone else.
 
         Someone who opted out shows as paused_forever, and in audit_log as conversation.opted_out:
         they sent a direct message that is exactly one of the operator's opt-out words, ignoring
-        case, accents and punctuation or symbols at its ends. It fires no rule, nothing is sent
-        back, and it pauses that person for good. It reaches their comments under the same condition
-        as pause_conversation. Never lift it unless a human asks.
+        case, accents, invisible characters and punctuation, symbols or emoji at its ends. It fires
+        no rule, nothing is sent back, and it pauses that person for good. It reaches their comments
+        under the same condition as pause_conversation. Never lift it unless a human asks.
         """
         return call(
             "GET",

@@ -467,6 +467,52 @@ def test_the_kill_switch_of_one_account_stops_only_that_account(
     assert statuses_of(sessions, accounts[FIRST]) == ["skipped"]
 
 
+def test_turning_one_switch_off_drops_only_the_replies_of_that_account(
+    sessions, settings, clock, accounts, fakes
+):
+    for external in (FIRST, SECOND):
+        add_rule(sessions, accounts[external])
+        fakes[external].add_message(PERSON_ONE, "precio")
+    account_tasks(clock, settings, fakes, reply={"per_minute": 0})(sessions)  # nothing goes out
+    with sessions() as session, session.begin():
+        waiting = session.scalar(select(Delivery).where(Delivery.account_id == accounts[FIRST]))
+        skipped = Event(
+            account_id=accounts[FIRST],
+            type="comment",
+            external_ref="earlier",
+            occurred_at=START,
+            received_at=START,
+            source="poll",
+        )
+        session.add(skipped)
+        session.flush()
+        session.add(
+            Delivery(
+                account_id=accounts[FIRST],
+                event_id=skipped.id,
+                rule_id=waiting.rule_id,
+                action="private_reply",
+                status="skipped",
+                reason="paused",
+                text="One",
+                created_at=START,
+            )
+        )
+
+    for on in (True, False):
+        with sessions() as session, session.begin():
+            account = session.get_one(Connection, accounts[FIRST])
+            kill_switch.set_state(session, account, on, clock.now())
+
+    with sessions() as session:
+        reasons = session.scalars(
+            select(Delivery.reason).where(Delivery.account_id == accounts[FIRST])
+        ).all()
+    # What had ended for another reason keeps it.
+    assert sorted(reasons) == ["kill_switch", "paused"]
+    assert statuses_of(sessions, accounts[SECOND]) == ["pending"]
+
+
 def test_the_hourly_cap_of_one_account_does_not_hold_the_other(
     sessions, settings, clock, accounts, fakes
 ):
@@ -557,8 +603,9 @@ def test_events_and_deliveries_are_the_account_of_the_task(
 ):
     """The same text from the same person on each account fires each account's own rule, and no
     event, delivery or conversation of one is written as the other."""
+    rules = {}
     for external in (FIRST, SECOND):
-        add_rule(sessions, accounts[external], channel="comment")
+        rules[accounts[external]] = add_rule(sessions, accounts[external], channel="comment")
         container = fakes[external].create_container(
             ContainerRequest(ContainerKind.IMAGE, url="https://x.test/media")
         )
@@ -569,9 +616,9 @@ def test_events_and_deliveries_are_the_account_of_the_task(
 
     with sessions() as session:
         events = [event.account_id for event in session.scalars(select(Event))]
-        deliveries = [d.account_id for d in session.scalars(select(Delivery))]
+        deliveries = [(d.account_id, d.rule_id) for d in session.scalars(select(Delivery))]
     assert sorted(events) == sorted([accounts[FIRST], accounts[SECOND]])
-    assert sorted(deliveries) == sorted([accounts[FIRST], accounts[SECOND]])
+    assert sorted(deliveries) == sorted(rules.items())
     assert statuses_of(sessions, accounts[FIRST]) == ["sent"]
     assert statuses_of(sessions, accounts[SECOND]) == ["sent"]
 

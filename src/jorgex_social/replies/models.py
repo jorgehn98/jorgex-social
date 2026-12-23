@@ -70,7 +70,8 @@ class Rule(Base):
     post_id: Mapped[str | None] = mapped_column(ForeignKey("posts.id"))
     priority: Mapped[int] = mapped_column(Integer)  # lower wins
     active: Mapped[bool] = mapped_column(Boolean, default=False)
-    # Only events after this moment can fire the rule, so activating it never answers old ones.
+    # Only events after this moment can fire the rule, so activating it, or moving it to another
+    # post while active, never answers old ones.
     activated_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     # Operator-written keywords and reply variants (replies/rules.py validates it).
     content: Mapped[dict[str, Any]] = mapped_column(JSON)
