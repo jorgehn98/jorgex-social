@@ -118,6 +118,18 @@ def test_a_lost_publish_goes_live_later(ig, clock):
     assert ig.container_status(container) == ContainerStatus.PUBLISHED
 
 
+def test_a_live_media_can_lose_its_caption_and_get_it_back(ig):
+    media_id = publish(
+        ig, ContainerRequest(ContainerKind.IMAGE, url="https://x.test/a", caption="c")
+    )
+
+    ig.set_caption(media_id, None)
+    assert [m.caption for m in ig.list_media()] == [None]
+
+    ig.set_caption(media_id, "back")
+    assert ig.media(media_id).caption == "back"
+
+
 def test_error_before_the_call_changes_nothing(ig):
     container = ig.create_container(IMAGE)
     ig.fail_next("publish", Unavailable("connection reset"))

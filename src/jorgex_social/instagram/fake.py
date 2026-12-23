@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from itertools import count
 from typing import Any
@@ -90,6 +90,7 @@ class FakeInstagram:
     `live_reads_finished` keeps the container of a live post reading FINISHED, and
     `lose_next_publish` makes the next media_publish time out and go live later: both reported by
     users of the real API, neither documented by Meta.
+    `set_caption` changes the caption a live media shows, or takes it away.
     `add_comment` and `add_message` inject synthetic third-party activity; `sent` records every
     reply and message the account sends, as (operation, target, text).
 
@@ -140,6 +141,12 @@ class FakeInstagram:
 
     def lose_next_publish(self, *, lands_in: timedelta) -> None:
         self._next_publish_lands_in = lands_in
+
+    def set_caption(self, media_id: str, caption: str | None) -> None:
+        """What a live media shows: None as when Instagram publishes it without the one sent, a text
+        as when the operator edits it in the app."""
+        media, kind = self._media[media_id]
+        self._media[media_id] = (replace(media, caption=caption), kind)
 
     def _land(self) -> None:
         """What was due to go live by now is live."""

@@ -2211,6 +2211,27 @@ def test_failed_posts_keep_an_incident_open_until_scheduled_again_or_deleted(
     assert incidents()[0]["closed_at"] is not None
 
 
+def test_a_post_live_without_its_caption_stays_published_and_is_not_sent_again(
+    api, task, sessions, ig, clock, account_id
+):
+    post_id = api.post(caption="A reel #ai")
+    api.publish_now(post_id)
+    task(sessions)
+    ig.set_caption(api.get(post_id)["external_ref"], None)
+    before = api.get(post_id)
+
+    SnapshotTask(ig, clock, account_id=account_id)(sessions)
+    clock.advance(hours=1)
+    task(sessions)
+
+    with sessions() as session:
+        [incident] = session.scalars(select(ChannelIncident)).all()
+    assert (incident.type, incident.detail) == ("caption_missing", {"post_ids": [post_id]})
+    assert api.get(post_id) == before
+    assert before["status"] == "published"
+    assert len(published(ig)) == 1
+
+
 def test_worker_transitions_are_audited_as_system(api, task, sessions, ig):
     from jorgex_social.account.models import AuditEntry
 

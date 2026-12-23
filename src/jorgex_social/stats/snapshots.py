@@ -5,6 +5,8 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
+from jorgex_social.account import incidents
+from jorgex_social.account.models import IncidentType
 from jorgex_social.clock import Clock
 from jorgex_social.instagram.errors import (
     AccountRestricted,
@@ -83,6 +85,40 @@ def store_recent_media(
         )
 
 
+def watch_captions(
+    sessions: sessionmaker, account_id: str, items: list[Media], now: datetime
+) -> None:
+    """Instagram sometimes publishes a post without the caption it was sent and answers as usual.
+    Keeps the account's `caption_missing` incident in step with a listing the caller already made:
+    open while a post of the last 30 days that was sent with a caption is live with none. Another
+    text is not a loss: the operator can edit it. Stories are never listed. In a transaction of its
+    own and best effort, like `store_recent_media`."""
+    bare = [
+        m.id
+        for m in items
+        if now - m.timestamp < RECENT_MEDIA and not (m.caption and m.caption.strip())
+    ]
+    try:
+        with sessions() as session, session.begin():
+            posts = session.execute(
+                select(Post.id, Post.caption)
+                .where(Post.account_id == account_id, Post.external_ref.in_(bare))
+                .order_by(Post.id)
+            ).all()
+            missing = [post_id for post_id, caption in posts if caption.strip()]
+            type_ = IncidentType.CAPTION_MISSING
+            incident = incidents.open_incident(session, account_id, type_)
+            if incident is not None and set(missing) - set(incident.detail["post_ids"]):
+                incidents.unacknowledge(session, account_id, type_)
+            detail = {"post_ids": missing}
+            incidents.sync(session, account_id, type_, bool(missing), now, detail)
+    except SQLAlchemyError as exc:
+        log.warning(
+            "could not check the live captions",
+            extra={"account_id": account_id, "error": type(exc).__name__},
+        )
+
+
 def snapshot_account(
     sessions: sessionmaker, instagram: Instagram, account_id: str, now: datetime
 ) -> int:
@@ -139,6 +175,7 @@ def snapshot_media(
     """Feed posts and reels of the account, including the ones published by hand."""
     items = instagram.list_media()
     store_recent_media(sessions, account_id, items, now)
+    watch_captions(sessions, account_id, items, now)
     with sessions() as session:
         last_taken = dict(
             session.execute(

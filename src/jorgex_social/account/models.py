@@ -40,6 +40,9 @@ class IncidentType(StrEnum):
     PUBLISH_UNRESOLVED = "publish_unresolved"
     # The account has failed posts. Closes once all are scheduled again or deleted.
     PUBLISH_FAILED = "publish_failed"
+    # Posts of the last 30 days are live without the caption they were sent with. Closes once
+    # Instagram shows one on each (stats/snapshots.py).
+    CAPTION_MISSING = "caption_missing"
     # The webhook is configured, polling found activity it never delivered and it has been
     # silent for a day.
     WEBHOOK_SILENT = "webhook_silent"

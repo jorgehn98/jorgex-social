@@ -564,6 +564,10 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         publish_unresolved: a post has been in outcome_unknown for an hour; see resolve_post.
         publish_failed: the account has failed posts, listed in post_ids; get_post says why each one
         failed. It closes on the worker's next pass once every one is scheduled again or deleted.
+        caption_missing: the posts in post_ids are live, but Instagram shows them without the
+        caption they were sent with. They are published: never publish or create them again. Only
+        the operator can add the caption, in the Instagram app; get_post has the text. It closes on
+        the next hourly check once the caption is there, or 30 days after the post went out.
         account_restricted: Instagram reported the account as restricted, with Meta's code and
         subcode; see set_kill_switch.
         """
@@ -590,7 +594,8 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
     ) -> str:
         """Mark one of this account's incidents as seen. It stays open until its cause is gone, or
         for account_restricted until the kill switch is turned off. A new failed post clears the
-        acknowledgement of publish_failed. Another account's incident answers not_found."""
+        acknowledgement of publish_failed, and another post without its caption that of
+        caption_missing. Another account's incident answers not_found."""
         return call("POST", "/v1/account/incidents/{}/acknowledge", incident_id)
 
     def set_kill_switch(enabled: bool) -> str:

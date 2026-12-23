@@ -11,7 +11,9 @@ from jorgex_social.account.models import ChannelIncident, IncidentType
 log = logging.getLogger(__name__)
 
 
-def _current(session: Session, account_id: str | None, type_: IncidentType) -> ChannelIncident:
+def open_incident(
+    session: Session, account_id: str | None, type_: IncidentType
+) -> ChannelIncident | None:
     """The open incident of that cause, or None."""
     of_the_account = (
         ChannelIncident.account_id.is_(None)
@@ -35,7 +37,7 @@ def _sync(
     now: datetime,
     detail: dict[str, Any] | None = None,
 ) -> None:
-    current = _current(session, account_id, type_)
+    current = open_incident(session, account_id, type_)
     if active and current is None:
         current = ChannelIncident(account_id=account_id, type=type_, opened_at=now, detail=detail)
         session.add(current)
@@ -84,7 +86,7 @@ def sync(
 def unacknowledge(session: Session, account_id: str, type_: IncidentType) -> None:
     """The cause happened again while its incident was open: whoever had seen it has not seen
     this. Nothing happens when none is open."""
-    current = _current(session, account_id, type_)
+    current = open_incident(session, account_id, type_)
     if current is not None:
         current.acknowledged_at = None
 

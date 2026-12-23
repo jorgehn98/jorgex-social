@@ -261,7 +261,12 @@ def list_incidents(
     `publish_failed` lists in its detail the account's failed posts and closes once each one is
     scheduled again or deleted; a new failure clears its acknowledgement. `publish_unresolved` lists
     the posts whose outcome has been unknown for over an hour, counted from the first doubtful
-    attempt: they may be live, so a person checks the account before they are resolved."""
+    attempt: they may be live, so a person checks the account before they are resolved.
+
+    `caption_missing` lists the posts of the last 30 days that Instagram shows without the caption
+    they were sent with, as the hourly listing of the account last saw them. They are live and must
+    not be published again: the operator adds the caption in the Instagram app and the next listing
+    closes it. Another post without its caption clears its acknowledgement."""
     return incidents_page(
         session,
         account.id,

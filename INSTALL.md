@@ -597,6 +597,14 @@ Meta.
 - **Published without its id.** Instagram can confirm a post without saying which media it is. It is
   marked `published` at once, and its id, link and rules are filled in if it shows in the listing,
   with nothing else it could be, in the next 15 minutes. Stories are never listed.
+- **Published without its caption.** Instagram sometimes publishes a post without the caption it was
+  sent and answers as usual. The hourly statistics sweep compares the account's listing with the
+  posts of the last 30 days, and the incident `caption_missing` stays open, with their ids, while any
+  of them is live with an empty caption. The post is live: do not publish it again. Add the caption
+  in the Instagram app and the incident closes on the next sweep, or by itself 30 days after the post
+  went out. If you removed the caption on purpose, acknowledge it. Another post without its caption
+  clears the acknowledgement. A caption that is only different is not reported, and a trial reel that
+  Instagram leaves out of the listing cannot be checked.
 
 ## Preparing a post and its rule together
 
