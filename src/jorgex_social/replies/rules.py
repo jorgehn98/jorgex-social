@@ -1,7 +1,7 @@
 """What a rule may contain, and whether a text fires it.
 
 Matching ignores case and accents: both sides are lowercased and stripped of diacritics
-(Unicode NFKD), and runs of whitespace count as one space.
+(Unicode NFKD), runs of whitespace count as one space, and characters nobody sees are dropped.
 """
 
 import re
@@ -54,7 +54,7 @@ def _fits_a_message(value: str) -> str:
 
 
 def _matchable(value: str) -> str:
-    # Only combining marks, for example: nothing would be left to compare.
+    # Only combining marks or invisible characters: nothing would be left to compare.
     if not normalize(value):
         raise ValueError("must keep some letters once accents and case are ignored")
     return value
@@ -137,9 +137,15 @@ def rule_warnings(
     return found
 
 
+def _invisible(char: str) -> bool:
+    """Format characters (zero-width joiners, direction marks) and the variation selectors that
+    keyboards add to emoji such as ❤: two texts that differ only in them read the same."""
+    return unicodedata.category(char) == "Cf" or "\ufe00" <= char <= "\ufe0f"
+
+
 def normalize(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text)
-    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
+    stripped = "".join(c for c in decomposed if not unicodedata.combining(c) and not _invisible(c))
     return " ".join(stripped.casefold().split())
 
 
@@ -155,6 +161,8 @@ def opt_out_form(text: str) -> str:
 
 
 def _hit(mode: str, text: str, keyword: str) -> bool:
+    if not keyword:  # stored before `_matchable` refused it; it would be found in any text
+        return False
     match mode:
         case "exact":
             return text == keyword

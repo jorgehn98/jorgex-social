@@ -300,7 +300,10 @@ def acknowledge_incident(
 def set_kill_switch(body: KillSwitchIn, request: Request, session: SessionDep, account: AccountDep):
     """On: the worker stops writing to the network for this account (no containers, no publishing,
     no replies). Scheduled posts stay scheduled; those past the grace window when it is turned off
-    fail as `missed_schedule` and can be rescheduled. Replies due while it is on are skipped.
+    fail as `missed_schedule` and can be rescheduled. Replies due while it is on are skipped for
+    good, and turning it off skips every reply still waiting, including those held by a cap since
+    before it turned on. A reply already being sent is left alone, and a comment or message first
+    read after it is turned off is answered as usual.
 
     It acts on this token's account alone: another account's switch cannot be read or set from
     here, and turning it off leaves every other account as it was.

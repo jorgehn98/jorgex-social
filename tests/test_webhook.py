@@ -449,6 +449,27 @@ def test_replies_to_comments_and_other_fields_are_ignored(client, headers, ig, s
     assert events(sessions) == []
 
 
+def test_a_comment_on_a_boosted_post_fires_the_rule_of_the_original(
+    client, headers, ig, sessions, task
+):
+    media = publish(ig)
+    rule = client.post(
+        "/v1/rules",
+        json={"name": "r", "channel": "comment", "media_ref": media, "content": COMMENT_RULE},
+        headers=headers,
+    ).json()
+    client.post(f"/v1/rules/{rule['id']}/activate", headers=headers)
+    on_ad = {"id": "120000000000001", "ad_id": "6001", "original_media_id": media}
+
+    notify(client, comment_payload("907", "ignored", "precio", media=on_ad))
+    # Meta often leaves the original out: then it is the ad's own media and the rule stays quiet.
+    del on_ad["original_media_id"]
+    notify(client, comment_payload("908", "ignored", "precio", author=OTHERS[0], media=on_ad))
+
+    found = {e.external_ref: (e.media_ref, e.rule_id) for e in events(sessions)}
+    assert found == {"907": (media, rule["id"]), "908": ("120000000000001", None)}
+
+
 def test_the_changes_wrapper_is_read_too(client, headers, ig, sessions, task):
     """Meta's generic and Unified Login examples wrap `field`/`value` in `changes`."""
     make_rule(client, headers)

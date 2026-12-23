@@ -410,7 +410,8 @@ class ReplyTask:
         if delivery.window_until_at_send is not None and delivery.window_until_at_send <= now:
             return Reason.WINDOW_CLOSED
         if conversation is not None:
-            # Several matching messages in a row get one answer, not one each.
+            # Several matching messages in a row get one answer, not one each. As below, a refused
+            # one does not count.
             recent = session.scalar(
                 select(Delivery.id)
                 .join(Event)
@@ -419,6 +420,7 @@ class ReplyTask:
                     Delivery.rule_id == delivery.rule_id,
                     Delivery.id != delivery.id,
                     Delivery.attempted_at > now - self.cooldown,
+                    Delivery.reason.is_distinct_from(Reason.REFUSED),
                 )
             )
             if recent is not None:

@@ -135,6 +135,14 @@ def count(sessions, model):
         ({"keywords": ["info"], "match": "exact"}, "info please", False),
         ({"keywords": ["precio"], "exclude": ["gratis"]}, "precio gratis?", False),
         ({"keywords": ["precio", "price"]}, "price?", True),
+        # A variation selector or an invisible character changes nothing.
+        ({"keywords": ["❤\ufe0f"]}, "❤", True),
+        ({"keywords": ["info"], "match": "exact"}, "in\u200bfo\u200e", True),
+        # Stored before such keywords were refused: nothing to compare, so they match nothing.
+        ({"keywords": ["\u200b"]}, "hello !", False),
+        ({"keywords": ["\ufe0f"], "match": "contains"}, "hello", False),
+        ({"keywords": ["\u200b"], "match": "exact"}, "", False),
+        ({"keywords": ["info"], "exclude": ["\u200b"], "match": "contains"}, "info", True),
     ],
 )
 def test_matching(content, text, expected):
@@ -208,6 +216,11 @@ def test_first_match_follows_priority_media_and_activation():
                 "channel": "comment",
                 "content": {"keywords": ["x"], "exclude": ["\u0301"], "public_replies": ["a"]},
             },
+            "letters",
+        ),
+        # Only an invisible character.
+        (
+            {"channel": "comment", "content": {"keywords": ["\u200b"], "public_replies": ["a"]}},
             "letters",
         ),
     ],
@@ -1324,6 +1337,61 @@ def test_only_turning_the_switch_off_closes_the_incident_and_a_new_refusal_reope
     assert kill_switch_is_on(sessions)
 
 
+def test_turning_the_switch_off_drops_the_replies_it_was_holding(
+    client, headers, operator, ig, sessions, clock, account_id
+):
+    ConnectionTask(ig, clock, None, account_id=account_id)(sessions)
+    capped = ReplyTask(
+        ig, clock, account_id=account_id, poll_every=timedelta(0), hourly_private_cap=1
+    )
+    make_rule(client, headers, content=PRIVATE_ONLY)
+    media = publish(ig)
+    ig.add_comment(media, "precio", author_id=PERSON)
+    ig.add_comment(media, "precio", author_id=OTHER_PERSON)
+    capped(sessions)
+
+    # Off already: what waits for the cap keeps waiting.
+    client.put("/v1/account/kill-switch", json={"enabled": False}, headers=operator)
+    assert sorted(by_status(sessions)) == [("pending", None), ("sent", None)]
+
+    # On and off again with no pass of the worker in between.
+    client.put("/v1/account/kill-switch", json={"enabled": True}, headers=operator)
+    clock.advance(seconds=5)
+    client.put("/v1/account/kill-switch", json={"enabled": False}, headers=operator)
+    [dropped] = [d for d in deliveries(sessions) if d.status != "sent"]
+    assert (dropped.status, dropped.reason) == ("skipped", "kill_switch")
+    assert dropped.finished_at == clock.now()
+
+    clock.advance(minutes=61)
+    capped(sessions)
+    assert len(ig.sent) == 1
+
+
+def test_a_reply_in_flight_while_the_switch_goes_on_and_off_keeps_its_outcome(
+    client, headers, operator, ig, sessions, task
+):
+    make_rule(client, headers)
+    ig.add_comment(publish(ig), "precio")
+    original = ig.reply_public
+
+    def toggled_meanwhile(comment_id, text):
+        for enabled in (True, False):
+            client.put("/v1/account/kill-switch", json={"enabled": enabled}, headers=operator)
+        assert by_action(sessions) == {
+            "public_reply": ("pending", None),
+            "private_reply": ("skipped", "kill_switch"),
+        }
+        return original(comment_id, text)
+
+    ig.reply_public = toggled_meanwhile
+    task(sessions)
+
+    assert by_action(sessions) == {
+        "public_reply": ("sent", None),
+        "private_reply": ("skipped", "kill_switch"),
+    }
+
+
 def test_a_restriction_found_while_polling_stops_the_poll_and_the_writes(
     client, headers, ig, sessions, task
 ):
@@ -1551,6 +1619,9 @@ def conversations(client, headers):
         "Stop!",
         "¡Baja!",
         "stop !",
+        "stop ❤\ufe0f",
+        "baja \U0001f926\u200d♀\ufe0f",
+        "stop\u200e",
     ],
 )
 def test_an_opt_out_word_pauses_for_good_and_sends_nothing(
@@ -1582,6 +1653,57 @@ def test_a_sentence_with_the_word_is_no_opt_out_and_rules_still_fire(
     [conversation] = conversations(client, headers)
     assert conversation["paused_forever"] is False
     assert [text.split(" ")[0] for _, _, text in ig.sent] == ["Hi"]
+
+
+@pytest.mark.parametrize(
+    ("error", "sent"),
+    [
+        (Refused("Instagram API 400", code=100), 1),  # nothing went out: the next one is tried
+        (Unavailable("lost connection"), 0),  # it may have gone out
+    ],
+)
+def test_only_a_reply_that_may_have_gone_out_starts_the_cooldown(
+    client, headers, ig, sessions, task, clock, error, sent
+):
+    make_rule(client, headers, channel="message", content=INFO_RULE)
+    ig.add_message(PERSON, "info")
+    ig.fail_next("send_message", error)
+    task(sessions)
+    assert ig.sent == []
+
+    clock.advance(minutes=5)
+    ig.add_message(PERSON, "info")
+    task(sessions)
+
+    assert len(ig.sent) == sent
+
+
+def test_conversations_are_listed_by_whether_they_are_paused(
+    client, headers, ig, sessions, task, clock
+):
+    people = {name: f"1790000000000020{n}" for n, name in enumerate(("never", "ended", "timed"))}
+    people["forever"] = PERSON
+    for person in people.values():
+        ig.add_message(person, "hello")
+    task(sessions)
+    ids = {c["external_id"]: c["id"] for c in conversations(client, headers)}
+    for name, body in (
+        ("ended", {"until": (START + timedelta(minutes=10)).isoformat()}),
+        ("timed", {"until": (START + timedelta(hours=2)).isoformat()}),
+        ("forever", {"forever": True}),
+    ):
+        path = f"/v1/conversations/{ids[people[name]]}/pause"
+        assert client.post(path, json=body, headers=headers).status_code == 200
+    clock.advance(hours=1)
+
+    def listed(paused):
+        found = client.get(f"/v1/conversations?paused={paused}", headers=headers).json()
+        return {
+            name for name, person in people.items() if person in {c["external_id"] for c in found}
+        }
+
+    assert listed("false") == {"never", "ended"}
+    assert listed("true") == {"timed", "forever"}
 
 
 def test_an_opt_out_skips_what_is_pending_for_that_person(
@@ -1758,6 +1880,11 @@ def test_warnings_come_with_every_answer_and_block_nothing(client, headers):
         ("¡BÁJA!!", "baja"),
         ("...stop...", "stop"),
         ("stop \U0001f6d1", "stop"),  # a symbol, as emoji are
+        ("stop ❤\ufe0f", "stop"),
+        ("❤\ufe0f baja", "baja"),
+        ("stop \U0001f926\u200d♀\ufe0f", "stop"),
+        ("\u200estop\u200b", "stop"),
+        ("stop it ❤\ufe0f", "stop it"),
         ("stop it", "stop it"),
         ("stop it.", "stop it"),
         ("stop.it", "stop.it"),  # only the ends

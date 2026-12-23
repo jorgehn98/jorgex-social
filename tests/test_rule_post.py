@@ -328,6 +328,78 @@ def test_post_id_replaces_a_media_ref_the_rule_had(client, headers):
     )
 
 
+@pytest.mark.parametrize(
+    ("before", "change", "moves"),
+    [
+        ({"media_ref": "m1"}, {"media_ref": "m2"}, True),
+        ({"media_ref": "m1"}, {"media_ref": None}, True),
+        ({"media_ref": "m1"}, {"post_id": "draft"}, True),
+        ({}, {"media_ref": "m1"}, True),
+        ({"post_id": "draft"}, {"media_ref": "m1"}, True),
+        ({"post_id": "published"}, {"media_ref": "m2"}, True),
+        ({"post_id": "published"}, {"post_id": "draft"}, True),
+        ({"post_id": "draft"}, {"post_id": "other draft"}, True),
+        ({}, {"post_id": "draft"}, True),
+        # The same post, however it is named.
+        ({"media_ref": "m1"}, {"media_ref": "m1"}, False),
+        ({"media_ref": "m1"}, {"post_id": "published"}, False),
+        ({"post_id": "published"}, {"media_ref": "m1"}, False),
+        ({"post_id": "published"}, {"post_id": "published"}, False),
+        ({"post_id": "draft"}, {"post_id": "draft"}, False),
+        ({}, {"media_ref": None}, False),
+        ({"media_ref": "m1"}, {"priority": 5}, False),
+    ],
+)
+def test_only_a_real_change_of_post_restarts_an_active_rule(
+    client, headers, sessions, clock, before, change, moves
+):
+    """The drafts stand for posts still to go out and `published` for one that is live as m1."""
+    posts = {name: make_post(client, headers) for name in ("draft", "other draft", "published")}
+    set_status(sessions, posts["published"], "published", "m1")
+
+    def named(fields):
+        return {k: posts[v] if k == "post_id" else v for k, v in fields.items()}
+
+    rule = make_rule(client, headers, **named(before))
+    clock.advance(hours=1)
+
+    edited = client.patch(f"/v1/rules/{rule['id']}", json=named(change), headers=headers).json()
+
+    assert edited["active"] is True
+    activated_at = datetime.fromisoformat(edited["activated_at"])
+    assert activated_at == (START + timedelta(hours=1) if moves else START)
+
+
+def test_changing_the_post_of_an_inactive_rule_does_not_date_an_activation(client, headers):
+    rule = make_rule(client, headers, media_ref="m1", activate=False)
+
+    edited = client.patch(
+        f"/v1/rules/{rule['id']}", json={"media_ref": "m2"}, headers=headers
+    ).json()
+
+    assert (edited["active"], edited["activated_at"]) == (False, None)
+
+
+def test_a_rule_moved_to_an_old_post_does_not_answer_its_earlier_comments(
+    client, headers, ig, sessions, clock, replies
+):
+    old = other_media(ig)
+    clock.advance(days=40)  # past what the poll reads unless a rule names it
+    rule = make_rule(client, headers, media_ref=other_media(ig))
+    clock.advance(days=8)
+    ig.add_comment(old, "precio", author_id=PERSON)
+    clock.advance(hours=2)
+
+    client.patch(f"/v1/rules/{rule['id']}", json={"media_ref": old}, headers=headers)
+    replies(sessions)
+    assert ig.sent == []
+
+    clock.advance(minutes=1)
+    later = ig.add_comment(old, "precio", author_id=OTHER_PERSON)
+    replies(sessions)
+    assert [target for _, target, _ in ig.sent] == [later]
+
+
 # Binding
 
 
