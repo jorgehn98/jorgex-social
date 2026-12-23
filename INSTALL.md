@@ -24,6 +24,7 @@ connect again with `connect-instagram`.
 - [Webhook](#webhook)
 - [Backups](#backups)
 - [Upgrade](#upgrade)
+- [Rolling back](#rolling-back)
 
 ## Requirements
 
@@ -720,7 +721,7 @@ Copy the database with SQLite's online backup, which is consistent while both se
 ```sh
 install -d -m 700 ~/jorgex-social-backups
 docker compose exec api python -c "import sqlite3; sqlite3.connect('/data/jorgex-social.db').backup(sqlite3.connect('/data/backup.db'))"
-docker compose cp api:/data/backup.db ~/jorgex-social-backups/jorgex-social-$(date +%F).db
+docker compose cp api:/data/backup.db ~/jorgex-social-backups/jorgex-social-$(date +%F-%H%M%S).db
 chmod 600 ~/jorgex-social-backups/*.db
 docker compose exec api rm /data/backup.db
 ```
@@ -774,6 +775,91 @@ running, and starts the new worker once `api` is healthy again. On stop, the wor
 publication in progress before exiting, so an upgrade or `docker compose down` can take up to
 20 minutes while one is running.
 
-To roll back, check out the previous version and run the same command; if its migrations are
-incompatible with the newer database, restore the backup as well. You are responsible for keeping
-your installation updated.
+Each migration is applied whole or not at all, so if one is interrupted `api` runs it again when it
+restarts. You are responsible for keeping your installation updated.
+
+## Rolling back
+
+An earlier version does not start on a database a newer one has migrated: its `migrate` stops with
+an error. Take the database back first, **with the newer version still in place**, since only that
+one has the migrations to undo. What you did since the upgrade stays, except what the table below
+lists.
+
+**Before anything else**, make sure the newer version, the one you want to leave, is what is
+checked out and built. Every step until the change of version runs it, and some start it: with the
+earlier one already built, its worker could publish again a post that is already live.
+
+```sh
+git checkout <newer>
+docker compose build
+```
+
+An earlier image gives itself away with `invalid choice: 'downgrade'`, with `Can't locate revision`
+in the log of `api`, or by saying that the database is from a newer version. When both versions end
+in the same revision there is no such sign, so do this in any case.
+
+1. Find the revision the earlier version needs. `<earlier>` is its tag or commit; `git reflog` shows
+   the one you ran before the last `git pull`:
+
+   ```sh
+   git ls-tree --name-only <earlier> src/jorgex_social/migrations/versions/
+   ```
+
+   It is the number the last file starts with, for example `0019`. `0014` is the earliest you can go
+   back to: before it, the database does not hold all of who opted out and which comments were
+   answered.
+2. Back up the database, as in [Backups](#backups). If `api` does not stay up, use
+   `docker compose run --rm api` there instead of `docker compose exec api`.
+3. Stop both services. As in an upgrade, a publication in progress can take up to 20 minutes:
+
+   ```sh
+   docker compose stop
+   ```
+
+4. Check that no post is in doubt, **even if there is no migration to undo**: an earlier version can
+   publish again a post that is already live. This must print `[]`:
+
+   ```sh
+   docker compose run --rm api python -c "import sqlite3; print(sqlite3.connect('/data/jorgex-social.db').execute('SELECT id, status FROM posts WHERE status IN (\'publishing\', \'outcome_unknown\')').fetchall())"
+   ```
+
+   If it lists any, run `docker compose up -d`, let the worker finish them or settle them yourself
+   (see `outcome_unknown` in
+   [When a post does not go out on time](#when-a-post-does-not-go-out-on-time)), and go back to
+   step 3.
+5. Undo the migrations. If the newer version ends in the same number as the earlier one
+   (`git ls-tree --name-only HEAD src/jorgex_social/migrations/versions/`), there is nothing to undo:
+   skip this step.
+
+   ```sh
+   docker compose run --rm api jorgex-social downgrade 0019
+   ```
+
+   It prints the revision it left and the one it reached. It goes the whole way on a temporary copy
+   first, in the same volume, so it needs free space for a few times the size of the database. If
+   anything refuses or fails there, it says why and the database stays as it was;
+   `docker compose up -d` starts the newer version again.
+6. Change version and start:
+
+   ```sh
+   git checkout <earlier>
+   docker compose up -d --build
+   ```
+
+What each step back drops, newest first. Going back to `0017`, for example, undoes `0020`, `0019`
+and `0018`:
+
+| Undoing | What is lost or changed |
+| --- | --- |
+| `0020` | The end of each rule (`expires_at`). Active rules that had one are turned off. |
+| `0019` | When each account's comments and messages were last polled. |
+| `0018` | The AI label of every post. Scheduled posts with the label go back to draft. |
+| `0017` | Which account each API token and OAuth grant works on. Upgrading again binds them all to one account, so it refuses with more than one Instagram account, or while a token or grant in force works on the simulated account, even if it is the only one. Revoke those first, with `docker compose run --rm api jorgex-social revoke-token --name <name>` or `revoke-grant --id <id>`. |
+| `0016` | The account of each audit log entry. The kill switch becomes one for the installation, on if any account had it on. With no account at all, the `sign_in_password_accepted` incident is deleted. Run `connect-instagram` again afterwards: the earlier version may not open the stored credential. It refuses, with `UNIQUE constraint failed`, if posts of the simulated and the real account share an `idempotency_key`. |
+| `0015` | The trial setting of every reel. Scheduled trial reels go back to draft. |
+
+Open incidents that the earlier version does not know, such as `publish_failed` or
+`caption_missing`, stay open there: nothing closes them until you upgrade again.
+
+A backup is not the way to change version; it is for lost or damaged data. Restoring one brings back
+the state of the day it was taken, so posts and replies sent since then could go out twice.

@@ -23,6 +23,7 @@ schema, so it can run again once the ambiguity is gone.
 
 import uuid
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
 from alembic import op
@@ -42,6 +43,8 @@ SIMULATION_NETWORK = "simulation"
 CREDENTIALS = ("api_tokens", "oauth_grants")
 # actor_type of the entries that are no account's (account/models.py:ActorType).
 OPERATOR_ACTOR = "operator"
+# How long a grant lasts from its consent (oauth/store.py).
+GRANT_LIFETIME = timedelta(days=90)
 
 
 def _scalar(bind, sql: str, **params):
@@ -149,6 +152,37 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Before any DDL: where the upgrade could not tell whose each credential is, dropping their
+    # accounts would lose them for good and leave no way back up.
+    bind = op.get_bind()
+    try:
+        _unambiguous_account(bind)
+    except RuntimeError:
+        accounts = _scalar(bind, "SELECT count(*) FROM connections")
+        raise RuntimeError(
+            f"this database has {accounts} accounts, and before this revision API tokens and "
+            "OAuth grants do not say which one they work on: upgrading again could not bind them. "
+            "It cannot go back past 0017."
+        ) from None
+    # The upgrade binds every credential to the real account when there is one, and it may be
+    # connected on the earlier version: one that works on the simulation, even if that is the only
+    # account now, would come back with its permissions on the real one.
+    simulated = _scalar(
+        bind,
+        "WITH simulated AS (SELECT id FROM connections WHERE network = :network)"
+        " SELECT (SELECT count(*) FROM api_tokens"
+        " WHERE revoked_at IS NULL AND account_id IN simulated)"
+        " + (SELECT count(*) FROM oauth_grants"
+        " WHERE revoked_at IS NULL AND account_id IN simulated AND created_at > :since)",
+        network=SIMULATION_NETWORK,
+        since=(datetime.now(UTC) - GRANT_LIFETIME).isoformat(timespec="microseconds"),
+    )
+    if simulated:
+        raise RuntimeError(
+            f"{simulated} API token(s) or OAuth grant(s) in force work on the simulated account, "
+            "and upgrading again would bind them to the real one: revoke them first (list-tokens "
+            "and list-grants show the account of each)."
+        )
     for table in reversed(CREDENTIALS):
         with op.batch_alter_table(table, schema=None) as batch_op:
             batch_op.drop_constraint(f"fk_{table}_account_id_connections", type_="foreignkey")

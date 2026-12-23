@@ -4,15 +4,23 @@ import getpass
 import json
 import logging
 import signal
+import sqlite3
 import sys
 import threading
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from dataclasses import replace
 from datetime import timedelta
 from importlib import resources
+from pathlib import Path
 
 import uvicorn
 from alembic import command
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
 from jorgex_social import logs, worker
@@ -32,7 +40,7 @@ from jorgex_social.instagram.client import InstagramClient
 from jorgex_social.instagram.errors import InstagramError
 from jorgex_social.instagram.fake import FakeInstagram
 from jorgex_social.oauth import store as oauth
-from jorgex_social.publishing.models import AttemptResult, PublishAttempt
+from jorgex_social.publishing.models import AttemptResult, Post, PostStatus, PublishAttempt
 from jorgex_social.publishing.worker import (
     SIMULATED_PUBLIC_URL,
     STALE_ATTEMPT,
@@ -52,15 +60,36 @@ def alembic_config(settings: Settings) -> Config:
     return config
 
 
-def migrate(settings: Settings) -> None:
-    settings.database_path.parent.mkdir(parents=True, exist_ok=True)
-    command.upgrade(alembic_config(settings), "head")
-    if ensure_key(settings.secret_key_file):
-        log.warning(
-            "created the secret key that encrypts the stored credential; back it up separately "
-            "from the database backups",
-            extra={"path": str(settings.secret_key_file)},
+def current_revision(settings: Settings) -> str | None:
+    """The revision the database is at, None before its first migration. Exits when this version
+    does not have it: a newer one migrated the database, and only that one can take it back."""
+    engine = make_engine(settings, write=False)
+    try:
+        with engine.connect() as connection:
+            current = MigrationContext.configure(connection).get_current_revision()
+    finally:
+        engine.dispose()
+    known = {
+        r.revision for r in ScriptDirectory.from_config(alembic_config(settings)).walk_revisions()
+    }
+    if current is not None and current not in known:
+        raise SystemExit(
+            f"error: the database is at revision {current}, from a newer version of jorgex-social "
+            'than this one: see "Rolling back" in INSTALL.md'
         )
+    return current
+
+
+def migrate(settings: Settings) -> None:
+    with acquire_migration_lock(settings):
+        current_revision(settings)  # exits if a newer version migrated the database
+        command.upgrade(alembic_config(settings), "head")
+        if ensure_key(settings.secret_key_file):
+            log.warning(
+                "created the secret key that encrypts the stored credential; back it up "
+                "separately from the database backups",
+                extra={"path": str(settings.secret_key_file)},
+            )
 
 
 def parse_grants(values: list[str]) -> dict[str, str]:
@@ -267,9 +296,127 @@ def acquire_worker_lock(settings: Settings):
     except BlockingIOError:
         lock.close()
         raise SystemExit(
-            f"error: another worker is already running on this database ({path})"
+            f"error: a worker is already running on this database ({path}); stop it first"
         ) from None
     return lock
+
+
+def _temporary_path(settings: Settings) -> Path:
+    return settings.database_path.with_name(settings.database_path.name + ".tmp")
+
+
+def _remove_temporary(settings: Settings) -> None:
+    path = _temporary_path(settings)
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        path.with_name(path.name + suffix).unlink(missing_ok=True)
+
+
+def acquire_migration_lock(settings: Settings):
+    """One command at a time changes the schema: this waits for the other to end. Alembic works
+    out its steps once, so a `migrate` in the middle of a downgrade would cross it. Keep the
+    returned file open while it lasts. It removes the temporary database a killed command left:
+    whoever holds the lock is the only one that could be using it."""
+    settings.database_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = settings.database_path.with_name(settings.database_path.name + ".migrate.lock").open("a")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    _remove_temporary(settings)
+    return lock
+
+
+@contextmanager
+def temporary_database(settings: Settings) -> Iterator[Settings]:
+    """The settings of an empty database next to the real one, removed at the end with whatever
+    SQLite left by it. Hold the migration lock: the name is always the same."""
+    path = _temporary_path(settings)
+    try:
+        # It will hold everything the real one does. SQLite gives its own files the same mode.
+        path.touch()
+        path.chmod(0o600)
+        yield replace(settings, database_path=path)
+    finally:
+        _remove_temporary(settings)
+
+
+# The earliest revision `downgrade` goes back to.
+FLOOR = "0014"
+# A migration that refuses, rows the earlier schema cannot hold, or no room on the disk.
+DOWNGRADE_ERRORS = (RuntimeError, DBAPIError, sqlite3.Error)
+
+
+def _reason(exc: Exception) -> object:
+    """SQLite's own message, without the statement or its values."""
+    return exc.orig if isinstance(exc, DBAPIError) else exc
+
+
+def posts_in_doubt(settings: Settings) -> list[str]:
+    """The posts that may be live already, of every account."""
+    sessions = make_sessionmaker(make_engine(settings, write=False))
+    in_doubt = Post.status.in_((PostStatus.PUBLISHING, PostStatus.OUTCOME_UNKNOWN))
+    with sessions() as session:
+        return list(session.scalars(select(Post.id).where(in_doubt).order_by(Post.id)))
+
+
+def check_downgrade(settings: Settings, revision: str) -> str:
+    """The revision the database leaves, when it can go back to `revision`. Exits when it cannot."""
+    current = current_revision(settings)
+    script = ScriptDirectory.from_config(alembic_config(settings))
+
+    def before(upper: str | None) -> set[str]:
+        return {r.revision for r in script.iterate_revisions(upper or "base", "base")} - {upper}
+
+    if revision not in before(current):
+        raise SystemExit(
+            f"error: {revision!r} is not a revision earlier than the database's, {current}"
+        )
+    if revision in before(FLOOR):
+        raise SystemExit(
+            f"error: downgrade does not go below {FLOOR}: further back it would drop who opted out "
+            "and which comments were already answered"
+        )
+    if in_doubt := posts_in_doubt(settings):
+        raise SystemExit(
+            f"error: {len(in_doubt)} post(s) are publishing or outcome_unknown, and an earlier "
+            "version can publish them again. Start this version, let them finish or resolve them, "
+            f"and downgrade again: {', '.join(in_doubt)}"
+        )
+    return current
+
+
+def rehearse_downgrade(settings: Settings, revision: str) -> None:
+    """The whole way down on a copy: a step can refuse after others are done, and what those
+    dropped would not come back."""
+    with temporary_database(settings) as scratch:
+        with (
+            closing(sqlite3.connect(settings.database_path, timeout=30)) as live,
+            closing(sqlite3.connect(scratch.database_path)) as copy,
+        ):
+            live.backup(copy)
+        command.downgrade(alembic_config(scratch), revision)
+
+
+def cmd_downgrade(args: argparse.Namespace, settings: Settings) -> None:
+    """Takes the database back to what an earlier version needs. It runs from the newer version,
+    the only one that has the migrations to undo."""
+    if not settings.database_path.exists():
+        raise SystemExit(f"error: there is no database at {settings.database_path}")
+    with acquire_worker_lock(settings), acquire_migration_lock(settings):
+        try:
+            current = check_downgrade(settings, args.revision)
+            rehearse_downgrade(settings, args.revision)
+        except DOWNGRADE_ERRORS as exc:
+            raise SystemExit(
+                f"error: {_reason(exc)}\nEverything is tried first on a temporary copy next to the "
+                "database, which needs room for it: the database was not touched."
+            ) from None
+        try:
+            command.downgrade(alembic_config(settings), args.revision)
+        except DOWNGRADE_ERRORS as exc:
+            raise SystemExit(
+                f"error: {_reason(exc)}\nIt worked on a copy, so check that both services are "
+                "stopped and the disk has room. Nothing is half done: the database is at revision "
+                f"{current_revision(settings)}."
+            ) from None
+    print(json.dumps({"from": current, "to": args.revision}))
 
 
 def worker_tasks(
@@ -421,6 +568,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("migrate", help="apply database migrations")
+    downgrade = sub.add_parser(
+        "downgrade",
+        help=(
+            "undo database migrations, to go back to an earlier version; run it from the newer "
+            "one with both services stopped"
+        ),
+    )
+    downgrade.add_argument("revision", help="the last migration the earlier version has")
 
     token = sub.add_parser(
         "create-token", help="create an API token for one account and print it once"
@@ -514,6 +669,8 @@ def main(argv: list[str] | None = None) -> None:
             case "migrate":
                 logs.configure()
                 migrate(settings)
+            case "downgrade":
+                cmd_downgrade(args, settings)
             case "create-token":
                 cmd_create_token(args, settings)
             case "revoke-token":

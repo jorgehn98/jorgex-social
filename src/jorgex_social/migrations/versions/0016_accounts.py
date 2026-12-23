@@ -425,11 +425,12 @@ def downgrade() -> None:
             "uq_posts_network_external_ref", ["network", "external_ref"]
         )
 
-    # The kill switch becomes the installation's again, with the value of the accounts there are.
+    # The kill switch becomes the installation's again, on if any account has it on.
     stored = _row(
         bind,
         "SELECT kill_switch, kill_switch_updated_at FROM connections"
-        " WHERE kill_switch_updated_at IS NOT NULL ORDER BY id LIMIT 1",
+        " WHERE kill_switch_updated_at IS NOT NULL"
+        " ORDER BY kill_switch DESC, kill_switch_updated_at DESC LIMIT 1",
     )
     if stored is not None:
         op.execute(

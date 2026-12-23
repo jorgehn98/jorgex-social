@@ -51,17 +51,31 @@ jobs:
       # Dockerfile nor compose.yaml can rot.
       - run: cp .env.example .env
       - run: docker compose build --pull
-      # The worker has no healthcheck, so wait on the API only; then make sure the worker stays up
-      # and stops promptly on SIGTERM.
-      - run: docker compose up -d --wait --wait-timeout 180 api && docker compose up -d worker
+      # Both services have a healthcheck; the worker's is `jorgex-social worker-health`.
+      - run: docker compose up -d --wait --wait-timeout 180
+      - run: docker compose exec worker jorgex-social worker-health
       - run: curl -fsS http://127.0.0.1:8000/health
-      - run: test -n "$(docker compose ps --status running --quiet worker)"
       # Stop it only once it is running its loop: a SIGTERM during start-up simply ends the
       # process (nothing to finish yet), which would not exercise the graceful shutdown.
       - run: |
           for _ in $(seq 60); do docker compose logs worker | grep -q "worker started" && break; sleep 1; done
           timeout 60 docker compose stop worker
           docker compose logs worker | grep -q "worker stopped"
+      # "Rolling back" in INSTALL.md, one revision down, and an upgrade back up.
+      - run: |
+          revisions=$(git ls-tree --name-only HEAD src/jorgex_social/migrations/versions/ | xargs -n1 basename | cut -d_ -f1)
+          newest=$(echo "$revisions" | tail -n 1)
+          earlier=$(echo "$revisions" | tail -n 2 | head -n 1)
+          revision() {
+            docker compose run --rm api python -c "import sqlite3; print(sqlite3.connect('/data/jorgex-social.db').execute('SELECT version_num FROM alembic_version').fetchone()[0])"
+          }
+          timeout 120 docker compose stop
+          test "$(docker compose run --rm api python -c "import sqlite3; print(sqlite3.connect('/data/jorgex-social.db').execute('SELECT id, status FROM posts WHERE status IN (\'publishing\', \'outcome_unknown\')').fetchall())")" = "[]"
+          docker compose run --rm api jorgex-social downgrade "$earlier"
+          test "$(revision)" = "$earlier"
+          docker compose up -d --build --wait --wait-timeout 180
+          test "$(revision)" = "$newest"
+          curl -fsS http://127.0.0.1:8000/health
       - if: failure()
         run: docker compose logs
       - if: always()
