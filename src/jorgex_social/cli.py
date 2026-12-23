@@ -12,6 +12,7 @@ from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from importlib import resources
+from pathlib import Path
 
 import uvicorn
 from alembic import command
@@ -300,32 +301,40 @@ def acquire_worker_lock(settings: Settings):
     return lock
 
 
+def _temporary_path(settings: Settings) -> Path:
+    return settings.database_path.with_name(settings.database_path.name + ".tmp")
+
+
+def _remove_temporary(settings: Settings) -> None:
+    path = _temporary_path(settings)
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        path.with_name(path.name + suffix).unlink(missing_ok=True)
+
+
 def acquire_migration_lock(settings: Settings):
     """One command at a time changes the schema: this waits for the other to end. Alembic works
     out its steps once, so a `migrate` in the middle of a downgrade would cross it. Keep the
-    returned file open while it lasts."""
+    returned file open while it lasts. It removes the temporary database a killed command left:
+    whoever holds the lock is the only one that could be using it."""
     settings.database_path.parent.mkdir(parents=True, exist_ok=True)
     lock = settings.database_path.with_name(settings.database_path.name + ".migrate.lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX)
+    _remove_temporary(settings)
     return lock
 
 
 @contextmanager
 def temporary_database(settings: Settings) -> Iterator[Settings]:
-    """The settings of a database that does not exist yet, next to the real one, removed at the
-    end with whatever SQLite left by it. Hold the migration lock: the name is always the same, so
-    that the next run removes what a killed one left."""
-    path = settings.database_path.with_name(settings.database_path.name + ".tmp")
-
-    def remove() -> None:
-        for suffix in ("", "-wal", "-shm", "-journal"):
-            path.with_name(path.name + suffix).unlink(missing_ok=True)
-
-    remove()
+    """The settings of an empty database next to the real one, removed at the end with whatever
+    SQLite left by it. Hold the migration lock: the name is always the same."""
+    path = _temporary_path(settings)
     try:
+        # It will hold everything the real one does. SQLite gives its own files the same mode.
+        path.touch()
+        path.chmod(0o600)
         yield replace(settings, database_path=path)
     finally:
-        remove()
+        _remove_temporary(settings)
 
 
 # The earliest revision `downgrade` goes back to.

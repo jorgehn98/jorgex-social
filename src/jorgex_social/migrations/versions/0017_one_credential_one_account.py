@@ -156,7 +156,7 @@ def downgrade() -> None:
     # accounts would lose them for good and leave no way back up.
     bind = op.get_bind()
     try:
-        account = _unambiguous_account(bind)
+        _unambiguous_account(bind)
     except RuntimeError:
         accounts = _scalar(bind, "SELECT count(*) FROM connections")
         raise RuntimeError(
@@ -164,22 +164,24 @@ def downgrade() -> None:
             "OAuth grants do not say which one they work on: upgrading again could not bind them. "
             "It cannot go back past 0017."
         ) from None
-    # The upgrade binds every credential to that one account, so one that works on another (the
-    # simulation's) would come back with its permissions on the real one.
-    strangers = _scalar(
+    # The upgrade binds every credential to the real account when there is one, and it may be
+    # connected on the earlier version: one that works on the simulation, even if that is the only
+    # account now, would come back with its permissions on the real one.
+    simulated = _scalar(
         bind,
-        "SELECT (SELECT count(*) FROM api_tokens"
-        " WHERE revoked_at IS NULL AND account_id <> :account)"
+        "WITH simulated AS (SELECT id FROM connections WHERE network = :network)"
+        " SELECT (SELECT count(*) FROM api_tokens"
+        " WHERE revoked_at IS NULL AND account_id IN simulated)"
         " + (SELECT count(*) FROM oauth_grants"
-        " WHERE revoked_at IS NULL AND account_id <> :account AND created_at > :since)",
-        account=account,
+        " WHERE revoked_at IS NULL AND account_id IN simulated AND created_at > :since)",
+        network=SIMULATION_NETWORK,
         since=(datetime.now(UTC) - GRANT_LIFETIME).isoformat(timespec="microseconds"),
     )
-    if strangers:
+    if simulated:
         raise RuntimeError(
-            f"{strangers} API token(s) or OAuth grant(s) in force work on another account than "
-            "the one upgrading again would bind them to, and would then work on that one: revoke "
-            "them first (list-tokens and list-grants show the account of each)."
+            f"{simulated} API token(s) or OAuth grant(s) in force work on the simulated account, "
+            "and upgrading again would bind them to the real one: revoke them first (list-tokens "
+            "and list-grants show the account of each)."
         )
     for table in reversed(CREDENTIALS):
         with op.batch_alter_table(table, schema=None) as batch_op:

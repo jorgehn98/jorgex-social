@@ -999,11 +999,11 @@ def test_downgrading_one_credential_one_account_stops_when_it_could_not_come_bac
     assert _dump(settings) == before
 
 
-def _two_accounts(db) -> None:
-    db.executemany(
+def _connect(db, account: str, network: str) -> None:
+    db.execute(
         "INSERT INTO connections (id, network, external_account_id, username, status)"
         " VALUES (?, ?, '1784', 'account', 'ok')",
-        [("sim", "simulation"), ("real", "instagram")],
+        (account, network),
     )
 
 
@@ -1028,18 +1028,17 @@ def _days_ago(days: int) -> str:
 
 
 @pytest.mark.parametrize(("kind", "days"), [("token", 200), ("grant", 89)])
-def test_downgrading_stops_when_a_credential_would_come_back_on_another_account(
-    settings, kind, days
-):
+def test_downgrading_stops_while_a_credential_works_on_the_simulation(settings, kind, days):
     """Upgrading again binds them all to the real account, the simulation's too."""
     config = alembic_config(settings)
     command.downgrade(config, "0017")
     with closing(sqlite3.connect(settings.database_path)) as db, db:
-        _two_accounts(db)
+        _connect(db, "sim", "simulation")
+        _connect(db, "real", "instagram")
         _credential(db, kind, "sim", created=_days_ago(days), revoked=None)
     before = _dump(settings)
 
-    with pytest.raises(RuntimeError, match="1 API token.*another account.*revoke"):
+    with pytest.raises(RuntimeError, match="1 API token.*simulated account.*revoke"):
         command.downgrade(config, "0016")
 
     assert _dump(settings) == before
@@ -1061,13 +1060,39 @@ def test_downgrading_goes_on_with_credentials_that_come_back_harmless(
     config = alembic_config(settings)
     command.downgrade(config, "0017")
     with closing(sqlite3.connect(settings.database_path)) as db, db:
-        _two_accounts(db)
+        _connect(db, "sim", "simulation")
+        _connect(db, "real", "instagram")
         _credential(db, kind, account, created=_days_ago(days), revoked=revoked)
 
     command.downgrade(config, "0016")
 
     with closing(sqlite3.connect(settings.database_path)) as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [("0016",)]
+
+
+def test_a_credential_of_the_simulation_never_comes_back_on_an_account_connected_meanwhile(
+    settings,
+):
+    """Down with only the simulation, Instagram connected on the earlier version, and up again."""
+    config = alembic_config(settings)
+    command.downgrade(config, "0017")
+    with closing(sqlite3.connect(settings.database_path)) as db, db:
+        _connect(db, "sim", "simulation")
+        _credential(db, "token", "sim", created=_days_ago(1), revoked=None)
+
+    with pytest.raises(RuntimeError, match="simulated account.*revoke"):
+        command.downgrade(config, "0016")
+    with closing(sqlite3.connect(settings.database_path)) as db, db:
+        db.execute("UPDATE api_tokens SET revoked_at = '2026-12-01'")
+    command.downgrade(config, "0016")
+    with closing(sqlite3.connect(settings.database_path)) as db, db:
+        _connect(db, "real", "instagram")
+    command.upgrade(config, "head")
+
+    with closing(sqlite3.connect(settings.database_path)) as db:
+        assert db.execute("SELECT account_id, revoked_at FROM api_tokens").fetchall() == [
+            ("real", "2026-12-01")
+        ]
 
 
 @pytest.mark.parametrize("ids", [("a", "b"), ("b", "a")])

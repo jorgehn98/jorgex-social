@@ -1,5 +1,6 @@
 import fcntl
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -159,7 +160,6 @@ def test_migrate_creates_schema_from_scratch(tmp_path, monkeypatch):
 
 
 def test_worker_stops_on_sigterm(settings):
-    import os
     import select
     import signal
 
@@ -705,8 +705,34 @@ def test_a_downgrade_that_cannot_reach_the_end_changes_nothing(settings, monkeyp
     assert files(settings) == there
 
 
-def test_a_downgrade_leaves_no_copy_and_ignores_an_old_one(settings, monkeypatch):
-    """A killed one could leave its copy behind, with a journal that belongs to nothing."""
+def test_the_copy_is_private_whatever_the_umask(settings):
+    """It holds the whole database: credentials, tokens and who wrote."""
+    from jorgex_social.cli import acquire_migration_lock, temporary_database
+
+    previous = os.umask(0)
+    try:
+        with (
+            acquire_migration_lock(settings),
+            temporary_database(settings) as scratch,
+            closing(sqlite3.connect(settings.database_path)) as live,
+            closing(sqlite3.connect(scratch.database_path)) as copy,
+        ):
+            live.backup(copy)
+            copy.execute("CREATE TABLE probe (id)")  # SQLite's own files are there now
+            modes = {
+                path.name: path.stat().st_mode & 0o777
+                for path in settings.database_path.parent.glob("*.tmp*")
+            }
+    finally:
+        os.umask(previous)
+
+    assert len(modes) >= 2
+    assert set(modes.values()) == {0o600}
+
+
+@pytest.mark.parametrize("argv", [["downgrade", "0019"], ["migrate"]])
+def test_a_copy_left_by_a_killed_command_is_removed(settings, monkeypatch, argv):
+    """With a journal that belongs to nothing."""
     from jorgex_social.cli import temporary_database
 
     env_for(monkeypatch, settings)
@@ -717,9 +743,8 @@ def test_a_downgrade_leaves_no_copy_and_ignores_an_old_one(settings, monkeypatch
     for suffix in ("", "-wal", "-shm", "-journal"):
         left.with_name(left.name + suffix).write_bytes(b"left behind")
 
-    main(["downgrade", "0019"])
+    main(argv)
 
-    assert revision(settings) == "0019"
     assert files(settings) == there
 
 
