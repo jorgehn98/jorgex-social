@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy import text
+from test_mcp import assert_fits_and_keeps_the_safety_rules
 from test_oauth import (  # the OAuth fixtures and helpers
     PUBLIC,
     RESOURCE,
@@ -497,3 +498,27 @@ async def test_the_remote_set_appearance_cannot_write_css(app, clock):
     assert refused[1]["code"] == "invalid_appearance"
     assert (after[1]["css"], after[1]["name"]) == ("kept {}", "Social")
     assert saved[0] == "ok" and saved[1]["name"] == "Acme"
+
+
+@pytest.mark.anyio
+async def test_the_remote_guide_and_descriptions_fit_and_keep_the_safety_rules(app, clock):
+    oauth, _, _ = await operator_oauth(httpx2.ASGITransport(app=app), clock, posts="read")
+
+    async with mcp_client(app, auth=oauth) as client:
+        tools = (await client.list_tools()).tools
+        assert_fits_and_keeps_the_safety_rules(client.instructions, tools)
+
+
+@pytest.mark.anyio
+async def test_the_remote_mcp_refuses_an_argument_the_tool_does_not_declare(app, clock):
+    oauth, _, _ = await operator_oauth(httpx2.ASGITransport(app=app), clock, scheduling="write")
+
+    async with mcp_client(app, auth=oauth) as client:
+        outcome, error = await call(client, "publish_now", post_id="p1", content_hash="h")
+
+    # Not the API's not_found: the call never reached it. The request's Context is not listed.
+    assert (outcome, error["status"], error["code"]) == ("error", None, "invalid_value")
+    assert error["message"] == (
+        "Unknown arguments: content_hash. publish_now accepts: post_id, expected_hash. "
+        "Nothing was done."
+    )

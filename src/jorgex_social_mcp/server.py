@@ -44,7 +44,8 @@ AiGenerated = Annotated[
     bool | None,
     Field(
         description="Instagram's AI info label: true when the photo or video was made or "
-        "realistically altered with AI. Not for a caption written with AI. Not on stories."
+        "realistically altered with AI; ask the operator when unsure. Not for a caption written "
+        "with AI. Stories cannot carry it yet. It is part of content_hash."
     ),
 ]
 Channel = Annotated[
@@ -70,181 +71,77 @@ READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
 # Cannot be undone, but touches only this service.
 DELETE = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False)
-# Acts on the real Instagram account unless the service runs in simulation.
+# Acts on the real Instagram account unless the service runs in simulation, or, for resolve_post,
+# decides whether a post may be published to it again.
 ON_ACCOUNT = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True)
 
 _RANK = {"deny": 0, "read": 1, "write": 2}
 # The level of a tool any valid token may call, whatever its permissions.
 ANY = "any"
 
-# What no single tool description says: the order of the flows, what touches the real account
-# and what each error code asks of the agent. A backticked identifier here is always a tool name
-# (tests check it), so the guide never points at a tool the server does not have.
+# What cannot be undone, first, and then what no single tool description says: the order of the
+# flows, what touches the real account and the errors any tool can give. Everything else goes in
+# the description of the tool it governs: Claude Code cuts instructions, and the description of a
+# tool that loads upfront, at 4,096 characters (tests check both). A backticked identifier here
+# is always a tool name (tests check it), so the guide never points at a tool the server does not
+# have.
 _INSTRUCTIONS = """\
-jorgex-social publishes to and answers on your own Instagram accounts: posts (prepare, schedule, \
-publish), automatic replies to comments and direct messages, and stored statistics. Each tool is \
-one call to its REST API, which checks this token's permissions and enforces every rule.
+jorgex-social publishes to and answers on the operator's own Instagram accounts: posts (prepare, \
+schedule, publish), automatic replies to comments and direct messages, and stored statistics. \
+Each tool's description holds the rules of that tool: read it before calling it.
 
-This token works on one account, the one `get_token` reports, and that is the account every tool \
-acts on: posts, media, rules, events, statistics, incidents, the audit log and the kill switch are \
-that account's. The installation may serve several of the operator's own accounts; this token \
-still sees one. There is no account parameter, and nothing of another account is ever returned: \
-an id of another account answers not_found or unknown_media, exactly as a made-up one does. For \
-another account, the operator gives you another token with its own permissions.
+Never do these; the harm cannot be undone:
+- outcome_unknown means Instagram may already have published the post. Never schedule it again to \
+retry: it could publish twice. Never resolve not_published without a human checking the account \
+in Instagram: absence from `list_instagram_media` proves nothing. `resolve_post` says when you \
+may settle it as published yourself; otherwise leave the post as it is and report its \
+publish_unresolved incident.
+- Always pass expected_hash, the content_hash you reviewed, to `publish_now` and `schedule_post`.
+- Never retry `publish_now` or `schedule_post` blindly after an error or no answer: check the \
+post with `get_post` first.
+- The kill switch turns on by itself when Instagram restricts the account (account_restricted \
+incident). Never turn it off with `set_kill_switch` on your own after that: a human must first \
+check Account Status in the Instagram app. Calls that succeed prove nothing.
+- Never `resume_conversation` a paused_forever conversation unless a human asks: it lifts that \
+person's opt-out.
 
-Start with `get_token`, to see what this token may do and which account it works on, and \
-`get_account`. With simulation false, `publish_now`, `schedule_post` (at its time), \
-`activate_rule` and turning the kill switch off act on the real account, and a publication cannot \
-be undone from here. With simulation true nothing reaches Instagram.
+Start with `get_token`, to see what this token may do and the one account it works on, and \
+`get_account`. The installation may serve several of the operator's own accounts; this token sees \
+only that one, and there is no account parameter. With simulation false, `publish_now`, \
+`schedule_post` (at its time), `activate_rule` and turning the kill switch off act on the real \
+account, and a publication cannot be undone from here. With simulation true nothing reaches \
+Instagram.
 
 Publishing:
 1. `get_catalog`: post types, item and caption limits, accepted files.
 2. {upload}
-3. `create_post` with the media ids and an idempotency_key, so a retry does not make a second \
-draft. The key is unique within the account this token acts on. Fix its errors with `update_post`; \
+3. `create_post` with the media ids and an idempotency_key. Fix its errors with `update_post`; \
 content edits change content_hash, so review the one it returns.
-4. Review the post (`get_post`), then `schedule_post` for a future time (ISO 8601 with offset) \
-or `publish_now`. Always pass expected_hash, the content_hash you reviewed.
-5. Follow it with `get_post`: scheduled or publishing means wait; then published (permalink \
-may be null), failed (see failure; schedule it again once its cause is fixed) or \
-outcome_unknown.
-Editing a scheduled post returns it to draft. Only draft and scheduled posts can be edited or \
-cancelled; to change a failed post, create a new one. `delete_post` removes a draft, cancelled \
-or failed post from the service (never one scheduled, publishing, published or \
-outcome_unknown) and archives the rules made for it; it deletes nothing on Instagram. A post \
-not published within the grace window after its time (kill switch on, service down) fails as \
-missed_schedule. With 50 posts \
-published in the last 24 hours, the next due post fails as daily_limit without reaching Instagram; \
-schedule it again for later. Do not write a caption that requires following, liking or \
-commenting to receive promised content: Meta's spam policy lists engagement gating.
+4. Review the post (`get_post`), then `schedule_post` for a future time or `publish_now`.
+5. Follow it with `get_post`, which says what each status and failure (missed_schedule, \
+daily_limit, kill_switch) asks of you.
 
-AI label: set ai_generated on a post whose photo or video was made or realistically altered \
-with AI, so Instagram shows its AI info label; ask the operator when unsure. It does not apply to \
-a caption written with AI, and stories cannot carry it yet. It is part of content_hash.
+Replies: `create_rule` makes an inactive rule, `test_rules` shows what it would match and send, \
+`activate_rule` makes it answer. For a post that is not out yet: `create_post`, `create_rule` \
+with its post_id, `activate_rule`, `schedule_post`, in that order. `list_deliveries` shows what \
+was sent or why not.
 
-Trial reels: a reel with trial manual or auto is shown only to non-followers at first. To \
-compare variants of one video, publish each as a separate manual trial reel, compare them with \
-`media_stats` and `media_history`, and tell the operator which one does best: only the operator \
-can share it with followers, in the Instagram app. auto lets Instagram share any that performs \
-well, so with variants several near-identical reels could reach followers. Meta does not \
-document whether a trial reel shows in `list_instagram_media` or has statistics before it is \
-shared: if a variant has no statistics yet, say so instead of ranking it.
+Open incidents (`list_incidents`) need a human: report them.
 
-outcome_unknown: the service cannot tell whether Instagram published the post and keeps \
-checking; after an hour it opens a publish_unresolved incident. Never schedule it again to \
-retry: it could publish twice. You may settle it as published yourself only when \
-`list_instagram_media` has a fetched_at later than the attempt's started_at (in `get_post`) \
-and exactly one media with a timestamp after that started_at and the post's product_type and \
-media_type (image: FEED and IMAGE; carousel: FEED and CAROUSEL_ALBUM; reel: REELS and VIDEO), \
-and the operator did not publish by hand in that window (ask if unsure): then `resolve_post` \
-with published and that id. Never resolve not_published without a human checking the account: \
-absence from the listing proves nothing, stories are never listed and trial reels may not be. \
-Otherwise leave the post as it is and report its publish_unresolved incident.
-
-Rules: `create_rule` makes an inactive rule. `test_rules` with its rule_id and sample texts \
-shows what it would match and send, sending nothing. `activate_rule` makes it answer, only to \
-what arrives afterwards. The first matching active rule wins, lowest priority number first. \
-`list_deliveries` shows what was sent or why not; `pause_conversation` silences one person \
-while a human answers, and reaches their comments only when Instagram uses the same id for a \
-comment's author and a message's sender: seen matching in one test, not documented by Meta. Each \
-rule answers a person once per post. Replies go out at a limited pace per minute, so a pending \
-one may simply be waiting; public replies expire 24 hours after the comment and have their own, \
-lower hourly cap. A sent delivery means Instagram accepted the reply, not that it was delivered. \
-A rule can have an expires_at: from then on it matches nothing and the worker deactivates it \
-(rule.expired in the audit log). Replies queued before are still sent, and a comment read after \
-the end gets none, even if written before it. Give one to every rule made for a campaign; a \
-comment rule on every post without one has the warning every_post_without_expiry, since it also \
-answers on posts published later. Each active rule tied to a post keeps that post in the comment \
-poll, so a forgotten one costs Instagram calls until it expires or is deactivated.
-
-A rule for a post that is not out yet: `create_post`, `create_rule` with its post_id, \
-`activate_rule`, `schedule_post`, in that order, and nothing else is needed. Until the post is \
-published the rule is waiting_for_post and answers nothing; a rule waiting for a post that is \
-cancelled or failed has the warning post_not_going_out. When the post is published the rule gets \
-its media_ref, and a comment written in the moments before that is answered at the next poll, up \
-to JORGEX_SOCIAL_REPLY_POLL_SECONDS later. After an outcome_unknown settled later, comments from \
-hours or days earlier are answered too, within the 24-hour public and 7-day private windows. A \
-post published with no media id leaves the rule waiting with the warning post_without_media_id: \
-set its media_ref with `update_rule`. This does not work for a post published by hand in the \
-Instagram app: add its media_ref to the rule afterwards with `update_rule`. Comments from before \
-activation are not answered either way. A story cannot be linked, and a linked post edited into a \
-story gets the warning post_is_a_story, because the rule answers nothing on it.
-
-A rule that replies publicly needs at least 5 public variants, and one with private replies at \
-least 3, that differ in more than case, accents or spacing. That is this service's own floor, \
-not a Meta rule, and it is refused with status 422, not warned about. A rule stored earlier with \
-fewer keeps answering, but any edit to it, even of its name alone, gets that same refusal until \
-its content is fixed.
-
-A rule's warnings list what automation users report as risky (public replies on every post, a \
-link in the first private message, replies with no words). They are \
-reported practice, not Meta's published rules, and block nothing: tell the operator and fix them \
-if you can. Do not write rule copy that requires following, liking or commenting to receive \
-promised content either.
-
-Opt-out: a direct message that is exactly one of the operator's opt-out words, ignoring case, \
-accents and punctuation or symbols at its ends, pauses that person for good and fires no rule, \
-and nothing is sent back. `list_conversations` shows it as \
-paused_forever, and `audit_log` as conversation.opted_out. It reaches their comments under the \
-same condition as a pause. Never `resume_conversation` a paused_forever conversation unless a \
-human asks: it lifts the opt-out, and it is the only way to. `pause_conversation` with until is \
-refused there with invalid_state. `test_rules` does not apply opt-out words.
-
-Kill switch (`set_kill_switch`): on, nothing is written to Instagram for this token's account; \
-the other accounts of the installation are untouched. Scheduled posts wait, and replies due \
-meanwhile are skipped for good. Off, publishing resumes; posts past their grace window fail as \
-missed_schedule, and a post whose containers were being made when it turned on fails with failure \
-kill_switch; both must be scheduled again. It also turns on by itself when Instagram reports the \
-account as restricted, with an account_restricted incident holding Meta's code and subcode (its \
-`list_incidents`). Never turn it off on your own after that: ask a human to check the account \
-first. Turning it off closes that incident, and if Instagram refuses again both come back. Open \
-incidents (`list_incidents`) need a human; acknowledging one does not close it. \
-After a \
-restriction the API can keep answering while the account is limited, so calls that succeed prove \
-nothing: a human must check Account Status in the Instagram app.
-
-Replies polling: `get_account` replies_polled_at is the last completed poll of comments and \
-messages, minutes old while the worker runs; publishing a post holds it back while it lasts. Null \
-or hours old on a connected account with a working credential and the kill switch off means \
-replies have stopped: tell a human, since the worker needs checking on the server.
-
-Appearance: `get_appearance` shows the web interface's product name and the part of it in the \
-accent colour, its CSS, its icon, the CSS variables that can be overridden and warnings about \
-likely typos in the CSS. `set_appearance` changes the name, its highlight and the icon; nothing \
-reaches Instagram. The appearance is the installation's, not this account's: `set_appearance` with \
-this token's `account:write` changes it for every account and for the sign-in page. CSS is only \
-editable by the operator in Settings: to change it, ask them to paste it there, and do not try to \
-work around this.
-
-Lists are newest first unless said otherwise. Pass limit explicitly and page with offset until \
-a page comes back shorter than limit; tools without offset say how to page in their \
-description.
+Lists are newest first unless said otherwise. Pass limit explicitly and page with offset until a \
+page comes back shorter than limit; tools without offset say how to page.
 
 Errors are JSON with a stable code and the HTTP status; act on the code:
-- invalid_token: the token is missing, unknown or revoked; stop. forbidden: this token lacks \
-the group or level named in the error; do not retry, tell the operator.
-- not_found: wrong id, or a post already deleted. invalid_state: the post, rule or \
-conversation is not in a status that allows it (for a post, the error lists status and \
-allowed; to delete a scheduled post, cancel it first).
-- content_changed: the post changed since you reviewed it; read it again and review the new \
-content_hash. invalid_post: it fails the catalog; see errors. unknown_media: those media ids \
-do not exist (unused uploads are purged); upload the files again.
-- in_the_past: use a future time, or publish_now. invalid_value, invalid_rule, \
-invalid_appearance, or http_error \
-with status 422: fix the arguments as the message or detail says.
-- media_ref_taken: another post already has that media id; check it.
-- public_url_missing: the operator must set the service's public URL; nothing to do from here.
-- too_large, unsupported_media_type: the file is over the catalog's max_bytes or is not JPEG, \
-MP4 or MOV.
-- unreachable, or a 5xx status: the service did not answer properly; retry later, then report \
-it. Never retry publish_now or schedule_post blindly: check the post with `get_post` first.
+- invalid_token: missing, unknown or revoked; stop. forbidden: this token lacks the group or \
+level named; do not retry, tell the operator.
+- not_found: wrong id, or already deleted. invalid_state: its status does not allow it (for a \
+post, the error lists status and allowed).
+- unreachable, or a 5xx status: retry later, then report it, except as said above for publishing.
+- Others: fix what the message, detail or errors say; the tool's description explains its own \
+codes.
 """
 
-LOCAL_UPLOAD = (
-    "`upload_media` with the absolute path of each file; it returns the media id. invalid_path, "
-    "not_a_file and file_error mean the path cannot be read."
-)
-
+LOCAL_UPLOAD = "`upload_media` with the absolute path of each file; it returns the media id."
 
 CSS_SETTINGS_ONLY = (
     "CSS is only editable by the operator in Settings: ask them to paste it there, and do not try "
@@ -302,12 +199,17 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         """The account this token works on and what it may do. `account.id` is the account's id on
         the network (the same one `get_account` reports, null until it is connected),
         `account.connection_id` the id this installation gives it, with its username and network.
-        The installation may serve several of the operator's own accounts; no other one is
-        reachable with it. `permissions` gives the level of each group (posts,
-        scheduling, stats, account, rules, events): deny, read or write. Call it first; a tool
-        whose group is not granted at its level fails with forbidden, and a token of the other
-        mode (simulation against a real service, or the other way round) fails with
-        account_in_other_mode."""
+        `permissions` gives the level of each group (posts, scheduling, stats, account, rules,
+        events): deny, read or write. Call it first; a tool whose group is not granted at its level
+        fails with forbidden, and a token of the other mode (simulation against a real service, or
+        the other way round) fails with account_in_other_mode.
+
+        Every tool acts on that account alone: posts, media, rules, events, statistics, incidents,
+        the audit log and the kill switch are that account's. The installation may serve several of
+        the operator's own accounts; no other one is reachable with this token, and an id of another
+        account answers not_found or unknown_media, exactly as a made-up one does. For another
+        account, the operator gives you another token with its own permissions.
+        """
         return call("GET", "/v1/token")
 
     # posts
@@ -334,8 +236,26 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         return call("GET", "/v1/posts", query={"status": status, "limit": limit, "offset": offset})
 
     def get_post(post_id: PostId) -> str:
-        """One post with its publish attempts. Catalog errors and warnings are only worked out
-        for drafts, scheduled and failed posts."""
+        """One post with its publish attempts. Catalog errors and warnings are only worked out for
+        drafts, scheduled and failed posts.
+
+        What its status asks of you:
+        - scheduled or publishing: wait.
+        - published: done; permalink may be null.
+        - failed: see failure, and schedule it again once its cause is fixed. To change it, create a
+          new post.
+        - outcome_unknown: the service cannot tell whether Instagram published the post and keeps
+          checking; after an hour it opens a publish_unresolved incident. Never schedule it again to
+          retry: it could publish twice. See resolve_post.
+
+        Some values of failure:
+        - missed_schedule: it was not published within the grace window after its time (kill switch
+          on, service down). Schedule it again.
+        - daily_limit: 50 posts were already published in the last 24 hours, so it failed without
+          reaching Instagram. Schedule it again for later.
+        - kill_switch: its containers were being made when the kill switch turned on. Schedule it
+          again.
+        """
         return call("GET", "/v1/posts/{}", post_id)
 
     def upload_media(
@@ -345,8 +265,12 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
     ) -> str:
         """Upload one local file to the service and return its media id, to use in create_post or
         update_post. Reads only that file and sends it unchanged; the server checks its real type
-        from the content. Uploaded media are not published by themselves, and unused ones are
-        purged after a while."""
+        from the content. Uploaded media are not published by themselves, and unused ones are purged
+        after a while.
+
+        invalid_path, not_a_file and file_error mean the path cannot be read. too_large: the file is
+        over the catalog's max_bytes. unsupported_media_type: it is not JPEG, MP4 or MOV.
+        """
         file = Path(path)
         if not file.is_absolute():
             raise _local_error("invalid_path", "The path must be absolute.")
@@ -396,7 +320,18 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         ] = None,
     ) -> str:
         """Create a draft. Returns it with its content_hash and the catalog errors and warnings; a
-        draft with errors is kept but cannot be scheduled. Does not schedule or publish."""
+        draft with errors is kept but cannot be scheduled. Does not schedule or publish.
+        unknown_media: those media ids do not exist (unused uploads are purged); upload the files
+        again.
+
+        Do not write a caption that requires following, liking or commenting to receive promised
+        content: Meta's spam policy lists engagement gating.
+
+        To compare variants of one video, publish each as a separate reel with trial manual, compare
+        them with media_stats and media_history, and tell the operator which one does best: only the
+        operator can share it with followers, in the Instagram app. With trial auto, several
+        near-identical reels could reach followers.
+        """
         body = {
             "type": type,
             "items": items,
@@ -426,8 +361,9 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
     ) -> str:
         """Edit a draft or a scheduled post; only the fields given change. A scheduled post goes
         back to draft and has to be scheduled again. Other statuses cannot be edited: to change a
-        failed post, create a new one. Returns the new content_hash, to review before
-        scheduling."""
+        failed post, create a new one. Returns the new content_hash, to review before scheduling.
+        unknown_media: those media ids do not exist (unused uploads are purged); upload the files
+        again. What create_post says about captions and trial reels applies here too."""
         given = {
             "type": type,
             "items": items,
@@ -454,10 +390,21 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         ],
         expected_hash: ExpectedHash = None,
     ) -> str:
-        """Schedule a draft, scheduled or failed post for a future time (a past one is refused
-        with in_the_past; use publish_now). At that time the service publishes it to the real
-        account, unless it runs in simulation. The post must pass the catalog. Editing it later
-        returns it to draft."""
+        """Schedule a draft, scheduled or failed post for a future time. At that time the service
+        publishes it to the real account, unless it runs in simulation. The post must pass the
+        catalog. Editing it later returns it to draft.
+
+        Always pass expected_hash. Never retry blindly after an error or no answer: check the post
+        with get_post first.
+
+        - in_the_past: give a corrected future time. publish_now is only for a post the operator
+          wants published right now, never the way around a wrong date.
+        - content_changed: the post changed since you reviewed it; read it again and review the new
+          content_hash.
+        - invalid_post: it fails the catalog; see errors.
+        - public_url_missing: the operator must set the service's public URL; nothing to do from
+          here.
+        """
         body = {"scheduled_for": scheduled_for, "expected_hash": expected_hash}
         return call(
             "POST",
@@ -467,10 +414,15 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         )
 
     def publish_now(post_id: PostId, expected_hash: ExpectedHash = None) -> str:
-        """Schedule a draft, scheduled or failed post for now: the worker publishes it to the
-        real account on its next pass, unless the service runs in simulation. Cannot be undone
-        once published. The post must pass the catalog. Follow it with get_post; do not call
-        this again for the same post unless get_post shows it failed."""
+        """Schedule a draft, scheduled or failed post for now: the worker publishes it to the real
+        account on its next pass, unless the service runs in simulation. Cannot be undone once
+        published. The post must pass the catalog.
+
+        Always pass expected_hash. Follow it with get_post; do not call this again for the same post
+        unless get_post shows it failed. Never retry blindly after an error or no answer: check the
+        post with get_post first. content_changed, invalid_post and public_url_missing mean the same
+        as in schedule_post.
+        """
         body = {"expected_hash": expected_hash} if expected_hash is not None else {}
         return call("POST", "/v1/posts/{}/publish-now", post_id, json_body=body)
 
@@ -492,14 +444,35 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         post_id: PostId,
         outcome: Annotated[
             Literal["published", "not_published"],
-            Field(description="What you found on the account."),
+            Field(
+                description="not_published: only after a human checked the account in Instagram. "
+                "published: when the conditions in this tool's description are met."
+            ),
         ],
         media_ref: Annotated[
             str | None, Field(description="Instagram media id, only with published.")
         ] = None,
     ) -> str:
-        """Settle a post in outcome_unknown after checking the account yourself. not_published
-        returns it to draft, to be scheduled again on purpose. Publishes nothing."""
+        """Settle a post in outcome_unknown. A wrong answer can make the post go out twice, and it
+        cannot be taken back. When in doubt, leave the post as it is and report its
+        publish_unresolved incident.
+
+        not_published: never without a human checking the account in Instagram first. Absence from
+        list_instagram_media proves nothing: stories are never listed, trial reels may not be, and
+        the snapshot can be an hour old or more. It returns the post to draft, to be scheduled again
+        on purpose.
+
+        published: you may settle it yourself only when all of this is true:
+        - list_instagram_media has a fetched_at later than the attempt's started_at (in get_post).
+        - It has exactly one media with a timestamp after that started_at and the post's
+          product_type and media_type (image: FEED and IMAGE; carousel: FEED and CAROUSEL_ALBUM;
+          reel: REELS and VIDEO).
+        - The operator did not publish by hand in that window; ask if unsure.
+        Then pass that media's id as media_ref. media_ref_taken: another post already has that media
+        id; check it.
+
+        The call itself publishes nothing.
+        """
         body = {"outcome": outcome, "media_ref": media_ref}
         return call(
             "POST",
@@ -522,7 +495,9 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         )
 
     def media_stats(limit: Limit = None, offset: Offset = None) -> str:
-        """The latest stored metrics of each published media, newest publication first."""
+        """The latest stored metrics of each published media, newest publication first. Meta does
+        not document whether a trial reel has statistics before it is shared with followers: if a
+        variant has none yet, say so instead of ranking it."""
         return call("GET", "/v1/stats/media", query={"limit": limit, "offset": offset})
 
     def media_history(
@@ -533,13 +508,14 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         return call("GET", "/v1/stats/media/{}", media_ref, query={"limit": limit})
 
     def list_instagram_media() -> str:
-        """The account's newest feed posts and reels (up to 25), newest first: id (the media id
-        for resolve_post and for a rule's media_ref), product_type, media_type, permalink and
-        timestamp. A snapshot from the worker's last listing, not a live call: check fetched_at
-        (null if never listed). It is refreshed by the hourly statistics sweep (and when the
-        worker finds a published container, in which case it settles the post itself), so it
-        can be up to an hour old, or older while the sweep fails. Stories are never listed.
-        No paging: it is the whole snapshot."""
+        """The account's newest feed posts and reels (up to 25), newest first: id (the media id for
+        resolve_post and for a rule's media_ref), product_type, media_type, permalink and timestamp.
+        A snapshot from the worker's last listing, not a live call: check fetched_at (null if never
+        listed). It is refreshed by the hourly statistics sweep (and when the worker finds a
+        published container, in which case it settles the post itself), so it can be up to an hour
+        old, or older while the sweep fails. Stories are never listed, and Meta does not document
+        whether a trial reel is before it is shared with followers: absence from here never proves
+        that a post was not published. No paging: it is the whole snapshot."""
         return call("GET", "/v1/instagram-media")
 
     # account
@@ -547,11 +523,15 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
     def get_account() -> str:
         """The account this token works on, as the service sees it: whether the service runs in
         simulation (true: nothing reaches Instagram; false: publishing, rules and the kill switch
-        act on the real account), connection status, publishing limits, kill switch, number of
-        this account's open incidents, its webhook (configured, time of the last valid
-        notification) and replies_polled_at, the last completed poll of its comments and
-        messages: a few minutes old while the worker runs, much older when replies have stopped.
-        Never includes the credential, and never another account."""
+        act on the real account), connection status, publishing limits, kill switch, number of this
+        account's open incidents, its webhook (configured, time of the last valid notification) and
+        replies_polled_at. Never includes the credential, and never another account.
+
+        replies_polled_at is the last completed poll of comments and messages, minutes old while the
+        worker runs; publishing a post holds it back while it lasts. Null or hours old on a
+        connected account with a working credential and the kill switch off means replies have
+        stopped: tell a human, since the worker needs checking on the server.
+        """
         return call("GET", "/v1/account")
 
     def list_incidents(
@@ -561,10 +541,15 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         limit: Limit = None,
         offset: Offset = None,
     ) -> str:
-        """This account's channel incidents, newest first: another account's, and the
-        installation's own (the operator's sign-ins), never appear. An open incident's cause is
-        still there, except account_restricted, which stays open until the kill switch is turned
-        off."""
+        """This account's channel incidents, newest first: another account's, and the installation's
+        own (the operator's sign-ins), never appear. Open incidents need a human; acknowledging one
+        does not close it. An open incident's cause is still there, except account_restricted, which
+        stays open until the kill switch is turned off.
+
+        publish_unresolved: a post has been in outcome_unknown for an hour; see resolve_post.
+        account_restricted: Instagram reported the account as restricted, with Meta's code and
+        subcode; see set_kill_switch.
+        """
         return call(
             "GET",
             "/v1/account/incidents",
@@ -593,13 +578,21 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
 
     def set_kill_switch(enabled: bool) -> str:
         """Act on the kill switch of this token's account alone; no other account's can be read or
-        set from here. On: the service stops writing to the network for that account (no
-        publishing, no replies); scheduled posts stay scheduled and replies due meanwhile are
-        skipped for good. Off: due posts publish and active rules answer again on the real
-        account, unless the service runs in simulation; posts past their grace window fail as
-        missed_schedule and can be rescheduled. It also turns on by itself when Instagram reports
-        the account as restricted (account_restricted incident); turning it off closes that
-        incident, so a human should check the account first."""
+        set from here.
+
+        Never turn it off on your own after an account_restricted incident: ask a human to check
+        Account Status in the Instagram app first. It turns on by itself when Instagram reports the
+        account as restricted, and that incident holds Meta's code and subcode. After a restriction
+        the API can keep answering while the account is limited, so calls that succeed prove
+        nothing. Turning it off closes the incident, and if Instagram refuses again both come back.
+
+        On: the service stops writing to the network for that account (no publishing, no replies);
+        scheduled posts stay scheduled and replies due meanwhile are skipped for good. Off: due
+        posts publish and active rules answer again on the real account, unless the service runs in
+        simulation. Posts past their grace window fail as missed_schedule, and a post whose
+        containers were being made when it turned on fails with failure kill_switch; both must be
+        scheduled again.
+        """
         return call("PUT", "/v1/account/kill-switch", json_body={"enabled": enabled})
 
     def get_appearance() -> str:
@@ -635,11 +628,11 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
             ),
         ] = False,
     ) -> str:
-        """Change the installation's web interface name and icon, including its public sign-in page.
-        It belongs to the installation, not to this account: with this token's `account:write` it
-        changes for every account. Only what you pass changes, and invalid_appearance means nothing
-        did. CSS is only editable by the operator in Settings: ask them to paste it there, and do
-        not try to work around this."""
+        """Change the installation's web interface name, its highlight and its icon, including on
+        its public sign-in page. It belongs to the installation, not to this account: with this
+        token's `account:write` it changes for every account. Nothing reaches Instagram. Only what
+        you pass changes, and invalid_appearance means nothing did. CSS is only editable by the
+        operator in Settings: ask them to paste it there, and do not try to work around this."""
         return call(
             "PUT",
             "/v1/appearance",
@@ -721,12 +714,40 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
             ),
         ] = None,
     ) -> str:
-        """Create an inactive rule. It answers nothing until activate_rule. public_replies needs
-        at least 5 variants and private_replies at least 3, that differ in more than case,
-        accents or spacing, or none at all: this service's own floor, not a Meta rule. The answer's
-        warnings list what automation users report as risky; they block nothing. Give a rule for
-        one campaign an expires_at, above all one on every post, which otherwise also answers on
-        posts published later."""
+        """Create an inactive rule. It answers nothing until activate_rule; try it before with
+        test_rules.
+
+        Variants: public_replies needs at least 5 and private_replies at least 3, that differ in
+        more than case, accents or spacing, or none at all: this service's own floor, not a Meta
+        rule, refused with status 422 and not warned about. Do not write replies that require
+        following, liking or commenting to receive promised content: Meta's spam policy lists
+        engagement gating.
+
+        Warnings: the answer lists what automation users report as risky (public replies on every
+        post, a link in the first private message, replies with no words). They are reported
+        practice, not Meta's published rules, and block nothing: tell the operator and fix them if
+        you can.
+
+        End: give an expires_at to every rule made for a campaign. From then on it matches nothing
+        and the worker deactivates it (rule.expired in the audit log); replies queued before are
+        still sent, and a comment read after the end gets none, even if written before it. A comment
+        rule on every post without one has the warning every_post_without_expiry, since it also
+        answers on posts published later. Each active rule tied to a post keeps that post in the
+        comment poll, so a forgotten one costs Instagram calls until it expires or is deactivated.
+
+        A post that is not out yet: pass its post_id, activate the rule, then schedule the post;
+        nothing else is needed. Until the post is published the rule is waiting_for_post and answers
+        nothing; if the post is cancelled or failed it has the warning post_not_going_out. When the
+        post is published the rule gets its media_ref, and a comment written in the moments before
+        that is answered at the next poll, up to JORGEX_SOCIAL_REPLY_POLL_SECONDS later. After an
+        outcome_unknown settled later, comments from hours or days earlier are answered too, within
+        the 24-hour public and 7-day private windows. A post published with no media id leaves the
+        rule waiting with the warning post_without_media_id: set its media_ref with update_rule. A
+        post published by hand in the Instagram app never binds: add its media_ref afterwards with
+        update_rule. Comments from before activation are not answered either way. A story cannot be
+        linked, and a linked post edited into a story gets the warning post_is_a_story, because the
+        rule answers nothing on it.
+        """
         body = {
             "name": name,
             "channel": channel,
@@ -767,14 +788,16 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
             ),
         ] = None,
     ) -> str:
-        """Edit a rule; only the fields given change. An active rule keeps answering, with the
-        new content from now on. Archived rules cannot be edited. public_replies needs at least
-        5 variants and private_replies at least 3, that differ in more than case, accents or
-        spacing, or none at all: this service's own floor, not a Meta rule. A rule stored with fewer
-        keeps answering, but any edit, even of its name alone, gets that same refusal until
-        content fixes it. The answer's warnings list what automation users report as risky; they
-        block nothing. A rule deactivated because it expired stays inactive: give it a later
-        expires_at, or clear it, and activate_rule again."""
+        """Edit a rule; only the fields given change. An active rule keeps answering, with the new
+        content from now on. Archived rules cannot be edited. A rule deactivated because it expired
+        stays inactive: give it a later expires_at, or clear it, and activate_rule again.
+
+        public_replies needs at least 5 variants and private_replies at least 3, that differ in more
+        than case, accents or spacing, or none at all: this service's own floor, not a Meta rule. A
+        rule stored with fewer keeps answering, but any edit, even of its name alone, gets that same
+        refusal until content fixes it. What create_rule says about reply copy, warnings, expires_at
+        and linked posts applies here too.
+        """
         given = {
             "name": name,
             "content": content,
@@ -814,13 +837,13 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         ] = None,
         forever: Annotated[bool | None, Field(description="true: until resumed.")] = None,
     ) -> str:
-        """Stop automatic messages to one person, until a time or until resumed; give exactly
-        one of until or forever. Queued messages to them are skipped. Replies to their comments
-        are too, but only when Instagram uses the same id for a comment's author and a message's
-        sender: seen matching in one test, not documented by Meta. With the webhook configured, a
-        conversation also pauses for a while on its own when the account answers it by hand. A
-        conversation paused for good, as an opt-out is, refuses until with invalid_state: only
-        resume_conversation ends it."""
+        """Stop automatic messages to one person while a human answers, until a time or until
+        resumed; give exactly one of until or forever. Queued messages to them are skipped. Replies
+        to their comments are too, but only when Instagram uses the same id for a comment's author
+        and a message's sender: seen matching in one test, not documented by Meta. With the webhook
+        configured, a conversation also pauses for a while on its own when the account answers it by
+        hand. A conversation paused for good, as an opt-out is, refuses until with invalid_state:
+        only resume_conversation ends it."""
         body = {"until": until, "forever": forever}
         return call(
             "POST",
@@ -830,8 +853,9 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         )
 
     def resume_conversation(conversation_id: ConversationId) -> str:
-        """Lift a pause, or an opt-out (a person who sent an opt-out word), which only a human
-        should decide. What was skipped while paused is not sent afterwards."""
+        """Lift a pause, or an opt-out. Never use it on a paused_forever conversation unless a human
+        asks: it lifts the opt-out of a person who sent an opt-out word, and it is the only way to.
+        What was skipped while paused is not sent afterwards."""
         return call("POST", "/v1/conversations/{}/resume", conversation_id)
 
     # events
@@ -870,10 +894,12 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         limit: Limit = None,
         offset: Offset = None,
     ) -> str:
-        """Automatic replies, newest first: what was sent, or why not. pending may mean waiting
-        for the per-minute pace or an hourly cap. already_answered: this rule already answered this
-        person on this post. window_closed includes public replies 24 hours after the comment.
-        hourly_cap appears only on older replies: a reply over a cap now waits as pending."""
+        """Automatic replies, newest first: what was sent, or why not. sent means Instagram accepted
+        the reply, not that it was delivered. Replies go out at a limited pace per minute, and
+        public ones have their own, lower hourly cap, so a pending one may simply be waiting.
+        already_answered: each rule answers a person once per post. window_closed includes public
+        replies, which expire 24 hours after the comment. hourly_cap appears only on older replies:
+        a reply over a cap now waits as pending."""
         query = {
             "status": status,
             "reason": reason,
@@ -888,7 +914,14 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         paused: bool | None = None, limit: Limit = None, offset: Offset = None
     ) -> str:
         """People who wrote by direct message, most recent first, with their 24-hour window and
-        pause. Someone who sent an opt-out word shows as paused_forever."""
+        pause.
+
+        Someone who opted out shows as paused_forever, and in audit_log as conversation.opted_out:
+        they sent a direct message that is exactly one of the operator's opt-out words, ignoring
+        case, accents and punctuation or symbols at its ends. It fires no rule, nothing is sent
+        back, and it pauses that person for good. It reaches their comments under the same condition
+        as pause_conversation. Never lift it unless a human asks.
+        """
         return call(
             "GET",
             "/v1/conversations",
@@ -907,7 +940,7 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         ("scheduling", "write", schedule_post, ON_ACCOUNT),
         ("scheduling", "write", publish_now, ON_ACCOUNT),
         ("scheduling", "write", cancel_post, WRITE),
-        ("scheduling", "write", resolve_post, WRITE),
+        ("scheduling", "write", resolve_post, ON_ACCOUNT),
         ("stats", "read", account_stats, READ),
         ("stats", "read", media_stats, READ),
         ("stats", "read", media_history, READ),
@@ -936,12 +969,37 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
 
 
 class Server(MCPServer):
-    """Refuses `css` on set_appearance. The SDK drops arguments a tool does not declare, so without
-    this an agent would get a success for CSS that was never saved."""
+    """Refuses arguments a tool does not declare. The SDK drops them, so an agent would get a
+    success for something that was not done: publish_now(content_hash=...) without the check, or
+    a create_rule(media_id=...) that answers on every post."""
+
+    async def list_tools(self):
+        return [
+            tool.model_copy(
+                update={"input_schema": {**tool.input_schema, "additionalProperties": False}}
+            )
+            for tool in await super().list_tools()
+        ]
 
     async def call_tool(self, name, arguments, context=None):
         if name == "set_appearance" and "css" in arguments:
             error = _local_error("invalid_appearance", CSS_SETTINGS_ONLY)
+            raise ToolError(f"Error executing tool {name}: {error}")
+        accepted = next(
+            (
+                t.input_schema.get("properties", {})
+                for t in await self.list_tools()
+                if t.name == name
+            ),
+            None,
+        )
+        # None: an unknown tool, which the SDK refuses itself.
+        if accepted is not None and (unknown := sorted(arguments.keys() - accepted.keys())):
+            error = _local_error(
+                "invalid_value",
+                f"Unknown arguments: {', '.join(unknown)}. {name} accepts: "
+                f"{', '.join(accepted) or 'none'}. Nothing was done.",
+            )
             raise ToolError(f"Error executing tool {name}: {error}")
         return await super().call_tool(name, arguments, context)
 
