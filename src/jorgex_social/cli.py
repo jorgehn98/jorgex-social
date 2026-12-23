@@ -588,7 +588,8 @@ def cmd_worker_health(_: argparse.Namespace, settings: Settings) -> None:
             )
         )
         # The connection's own state too: a credential revoked since its last check, or a long rate
-        # limit, also stops the polls before the hourly check can say so.
+        # limit, also stops the polls before the hourly check can say so. A missing permission to
+        # read comments or messages stops them with the connection still `ok`.
         lines = [
             f"{account.username or account.id}: replies last polled "
             f"{account.replies_polled_at.isoformat() if account.replies_polled_at else 'never'}"

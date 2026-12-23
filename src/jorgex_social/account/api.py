@@ -56,7 +56,7 @@ class AccountOut(BaseModel):
     open_incidents: int
     webhook: WebhookOut
     # Last completed poll of the account's comments and messages: a few minutes old while the
-    # worker runs. Much older means replies have stopped (a hung worker or failing polls).
+    # worker runs. Much older means replies may have stopped: a hung worker or failing polls.
     replies_polled_at: datetime | None
 
 

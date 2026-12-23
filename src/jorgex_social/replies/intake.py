@@ -11,6 +11,7 @@ import logging
 import random
 from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime, timedelta
+from itertools import batched
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -38,6 +39,8 @@ MESSAGING_WINDOW = timedelta(hours=24)
 # Activity older than retention minus this margin is never evaluated: its event may already be
 # purged, and seeing it again must not answer it again.
 RETENTION_MARGIN = timedelta(days=1)
+# Ids per query: SQLite limits the variables of one (32,766 by default).
+KNOWN_BATCH = 1000
 
 
 class Intake:
@@ -61,15 +64,17 @@ class Intake:
     def _known(
         self, session: Session, account_id: str, type_: Channel, refs: list[str]
     ) -> set[str]:
-        return set(
-            session.scalars(
+        return {
+            ref
+            for batch in batched(refs, KNOWN_BATCH, strict=False)
+            for ref in session.scalars(
                 select(Event.external_ref).where(
                     Event.account_id == account_id,
                     Event.type == type_,
-                    Event.external_ref.in_(refs),
+                    Event.external_ref.in_(batch),
                 )
             )
-        )
+        }
 
     def _evaluable(self, occurred_at: datetime, now: datetime) -> bool:
         return now - occurred_at < self.retention - RETENTION_MARGIN

@@ -70,6 +70,11 @@ does not restart it for that, so point your container monitoring at it. While a 
 published the worker counts as busy, not hung, since publishing holds every account's polls. A long
 rate limit from Meta, or a credential revoked since its last hourly check, stops the polls too and
 fails it as well; the message shows the account's status and when its connection was last checked.
+So does a missing permission: Instagram refuses with code 10 or 200 to 299, and the poll reads no
+comments or no conversation at all. If the status is `ok` and the connection was checked recently, see
+in the worker's log what was refused before you connect the account again with a token that has all
+the permissions. If it is a single conversation, it may be something of that person's, and it passes
+once the conversation has been quiet for 24 hours.
 Accounts whose credential no longer works or whose kill switch is on are left out: their status and
 incidents already say so. The same time is `replies_polled_at` in `GET /v1/account`.
 A fresh install runs in simulation mode: a fake Instagram with synthetic data, and no call ever
@@ -556,7 +561,8 @@ The app must be published (Live) first.
 
 Meta's guide says comment notifications need advanced access and a public account. On the tested
 app, they arrived with standard access. If yours never arrive, polling still answers them, and the
-incident `webhook_silent` opens when polling finds activity the webhook has not reported for a day.
+incident `webhook_silent` opens when the webhook has been silent for a day and polling finds a comment
+or message from that day, at least ten minutes old, that it did not report.
 
 Every notification must carry Meta's signature (`X-Hub-Signature-256`) made with the Instagram app
 secret; anything else gets 403 and is not processed. Notification bodies hold other people's text
@@ -664,18 +670,25 @@ Too many automatic replies can get an Instagram account restricted, so they are 
   `JORGEX_SOCIAL_REPLY_COOLDOWN_MINUTES` (60). Here and in the previous point, a reply that Instagram
   refused does not count, since nothing went out, and one that ended as `unknown` does.
 - At most `JORGEX_SOCIAL_REPLIES_PER_MINUTE` (12) replies go out in any minute, per account. The rest
-  stay pending and the worker continues on later passes, oldest first.
+  stay pending and the worker continues on later passes: answers to direct messages first, then
+  replies to comments, each from the oldest.
 - At most `JORGEX_SOCIAL_HOURLY_PRIVATE_REPLY_CAP` (500) private replies go out in any hour, per
   account: the direct messages sent because of a comment. Meta allows 750 an hour. At most
   `JORGEX_SOCIAL_HOURLY_PUBLIC_REPLY_CAP` (300) public replies go out in any hour, per account. Meta
   publishes no limit for those; the cap is a safety net against a runaway rule. Answers to a direct
   message have
   no hourly cap: Meta allows 100 a second, and the per-minute pace holds them. A reply over a cap is
-  not skipped: it stays pending and goes out once enough of the last hour has passed, oldest first,
+  not skipped: it stays pending and goes out once enough of the last hour has passed, in that same order,
   unless its window (24 hours for a public reply or a message, 7 days for a private reply) closes
   first or the account's kill switch is turned on meanwhile. Each kind waits on its own cap:
   reaching one does not hold the others.
 - A public reply not sent within 24 hours of the comment is skipped.
+- When Instagram gives no usable answer to a reply (a server error, a timeout), it may have gone out:
+  it ends as `unknown` and is never sent again. The account's other replies then wait for the next
+  poll (`JORGEX_SOCIAL_REPLY_POLL_SECONDS`, 120), so an outage does not spend them all, and after a
+  poll that could read neither comments nor messages nothing is sent until one can. A reply that
+  never left, because the connection was refused or the name did not resolve, stays pending. A rate
+  limit holds only its own kind of reply until the next poll.
 - A direct message that is exactly one of `JORGEX_SOCIAL_OPT_OUT_WORDS` (`stop`, `unsubscribe`,
   `baja`) silences that person for good, as Meta's Developer Policies (5.2b) ask to respect opt-outs
   immediately. Case, accents, invisible characters and punctuation, symbols or emoji at either end are

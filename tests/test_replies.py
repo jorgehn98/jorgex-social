@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.exc import IntegrityError
 
 from jorgex_social.access.tokens import create_token
@@ -16,11 +16,20 @@ from jorgex_social.account.models import AuditEntry, ChannelIncident, Connection
 from jorgex_social.api import create_app
 from jorgex_social.clock import ManualClock
 from jorgex_social.instagram.client import InstagramClient
-from jorgex_social.instagram.errors import AccountRestricted, RateLimited, Refused, Unavailable
+from jorgex_social.instagram.errors import (
+    AccountRestricted,
+    AuthError,
+    CredentialUnavailable,
+    NotSent,
+    RateLimited,
+    Refused,
+    Unavailable,
+)
 from jorgex_social.instagram.fake import ACCOUNT_ID, FakeInstagram
-from jorgex_social.instagram.types import ContainerKind, ContainerRequest
+from jorgex_social.instagram.types import Comment, ContainerKind, ContainerRequest
 from jorgex_social.logs import JsonFormatter
-from jorgex_social.replies.models import Conversation, Delivery, Event, Rule
+from jorgex_social.replies.intake import KNOWN_BATCH, Intake
+from jorgex_social.replies.models import Conversation, Delivery, Event, Rule, Source
 from jorgex_social.replies.rules import first_match, matches, opt_out_form, rule_warnings
 from jorgex_social.replies.task import ReplyTask, stalled
 
@@ -2035,6 +2044,321 @@ def test_each_account_sees_only_its_own_events_deliveries_and_conversations(app,
     ]
 
 
+# Outages, rate limits and the order of the queue
+
+
+def queue_comments(client, headers, ig, sessions, task, clock, number, content=PRIVATE_ONLY):
+    """`number` people's comments, recorded one second apart and not answered yet."""
+    make_rule(client, headers, content=content)
+    media = publish(ig)
+    ids = []
+    for n in range(number):
+        clock.advance(seconds=1)
+        ids.append(ig.add_comment(media, "precio", author_id=f"179000000000003{n:02}"))
+        task.poll_comments(sessions, ACCOUNT_ID, clock.now())
+    return ids
+
+
+@pytest.fixture
+def two_minute_task(ig, clock, sessions, account_id):
+    """Polls every 120 seconds, as in production, so a pass in between only sends."""
+    ConnectionTask(ig, clock, None, account_id=account_id)(sessions)
+    return ReplyTask(ig, clock, account_id=account_id)
+
+
+def test_an_outage_costs_one_reply_and_the_rest_wait_for_the_next_poll(
+    client, headers, ig, sessions, clock, two_minute_task
+):
+    task = two_minute_task
+    comments = queue_comments(client, headers, ig, sessions, task, clock, 3)
+    original = ig.reply_private
+    calls = refuse_every_send(ig, Unavailable("Instagram API 503"))
+
+    task(sessions)
+    clock.advance(seconds=10)
+    task(sessions)  # a pass without a poll
+    assert calls == comments[:1]
+    assert by_status(sessions) == [("failed", "unknown"), ("pending", None), ("pending", None)]
+
+    ig.reply_private = original
+    clock.advance(seconds=110)
+    task(sessions)
+    assert [target for _, target, _ in ig.sent] == comments[1:]
+
+
+def test_an_outage_holds_the_rest_even_if_its_outcome_cannot_be_recorded(
+    client, headers, ig, sessions, clock, two_minute_task
+):
+    queue_comments(client, headers, ig, sessions, two_minute_task, clock, 2)
+    calls = refuse_every_send(ig, Unavailable("Instagram API 503"))
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    two_minute_task._end = locked
+    two_minute_task(sessions)
+
+    assert len(calls) == 1
+
+
+def test_an_answer_that_is_no_object_spends_one_reply(
+    client, headers, ig, sessions, clock, two_minute_task
+):
+    queue_comments(client, headers, ig, sessions, two_minute_task, clock, 2)
+    ig.reply_private = InstagramClient(
+        "t", ACCOUNT_ID, transport=lambda *_: (200, b"null")
+    ).reply_private
+
+    two_minute_task(sessions)
+
+    assert by_status(sessions) == [("failed", "unknown"), ("pending", None)]
+
+
+def test_a_database_failure_does_not_release_what_an_outage_held(
+    client, headers, ig, sessions, clock, two_minute_task
+):
+    queue_comments(client, headers, ig, sessions, two_minute_task, clock, 2)
+    calls = refuse_every_send(ig, Unavailable("Instagram API 503"))
+    two_minute_task(sessions)
+    assert len(calls) == 1
+
+    def locked():
+        raise sqlite3.OperationalError("database is locked")
+
+    clock.advance(seconds=120)
+    with pytest.raises(sqlite3.OperationalError):
+        two_minute_task(locked)
+    polls = []
+
+    def down(*args, **kwargs):
+        polls.append(clock.now())
+        raise Unavailable("Instagram API 503")
+
+    ig.list_media = ig.list_conversations = down
+    clock.advance(seconds=10)
+    two_minute_task(sessions)
+
+    assert len(polls) == 2  # both, without waiting another two minutes
+    assert len(calls) == 1
+
+
+def test_a_reply_that_never_left_is_sent_after_the_next_poll(
+    client, headers, ig, sessions, clock, two_minute_task
+):
+    comments = queue_comments(client, headers, ig, sessions, two_minute_task, clock, 2)
+    ig.fail_next("reply_private", NotSent("connection refused"))
+
+    two_minute_task(sessions)
+    assert ig.sent == []
+    assert by_status(sessions) == [("pending", None)] * 2
+
+    clock.advance(seconds=120)
+    two_minute_task(sessions)
+    assert [target for _, target, _ in ig.sent] == comments
+
+
+@pytest.mark.parametrize("broken", [["list_media"], ["list_conversations"]])
+def test_one_poll_that_works_is_enough_to_send(
+    client, headers, ig, sessions, clock, two_minute_task, broken
+):
+    comments = queue_comments(client, headers, ig, sessions, two_minute_task, clock, 1)
+    for operation in broken:
+        ig.fail_next(operation, Unavailable("Instagram API 503"))
+
+    two_minute_task(sessions)
+
+    assert [target for _, target, _ in ig.sent] == comments
+
+
+def test_nothing_is_sent_until_a_poll_works_when_neither_did(
+    client, headers, ig, sessions, clock, two_minute_task
+):
+    comments = queue_comments(client, headers, ig, sessions, two_minute_task, clock, 1)
+    for operation in ("list_media", "list_conversations"):
+        ig.fail_next(operation, Unavailable("Instagram API 503"))
+
+    two_minute_task(sessions)
+    clock.advance(seconds=10)
+    two_minute_task(sessions)
+    assert ig.sent == []
+    assert by_status(sessions) == [("pending", None)]
+
+    clock.advance(seconds=110)
+    two_minute_task(sessions)
+    assert [target for _, target, _ in ig.sent] == comments
+
+
+@pytest.mark.parametrize("limited", ["reply_public", "reply_private", "send_message"])
+def test_a_rate_limit_holds_only_that_kind_of_reply(
+    client, headers, ig, sessions, clock, two_minute_task, limited
+):
+    task = two_minute_task
+    make_rule(client, headers, channel="message", content=INFO_RULE)
+    queue_comments(client, headers, ig, sessions, task, clock, 2, content=PRICE_RULE)
+    ig.add_message(PERSON, "info")
+    calls = []
+
+    def refuse(target, text):
+        calls.append(clock.now())
+        raise RateLimited("Instagram API 429", code=4)
+
+    setattr(ig, limited, refuse)
+    others = {"reply_public": 2, "reply_private": 2, "send_message": 1}
+    kept = others.pop(limited)
+
+    task(sessions)
+    started = clock.now()
+    clock.advance(seconds=10)
+    task(sessions)  # a pass without a poll
+
+    operations = [operation for operation, _, _ in ig.sent]
+    assert {name: operations.count(name) for name in others} == others
+    assert by_status(sessions).count(("pending", None)) == kept
+    assert calls == [started]
+
+    clock.advance(seconds=110)
+    task(sessions)
+    assert calls == [started, started + timedelta(seconds=120)]
+
+
+@pytest.mark.parametrize(
+    "error", [AuthError("expired", code=190), CredentialUnavailable("does not decrypt")]
+)
+def test_a_credential_failure_holds_every_reply_and_loses_none(
+    client, headers, ig, sessions, clock, two_minute_task, error
+):
+    task = two_minute_task
+    queue_comments(client, headers, ig, sessions, task, clock, 2, content=PRICE_RULE)
+    ig.fail_next("reply_public", error)
+
+    task(sessions)
+    clock.advance(seconds=10)
+    task(sessions)  # a pass without a poll
+    assert ig.sent == []
+    assert by_status(sessions) == [("pending", None)] * 4
+
+    clock.advance(seconds=110)
+    task(sessions)
+    assert by_status(sessions) == [("sent", None)] * 4
+
+
+def test_messages_are_answered_before_comments_and_each_from_the_oldest(
+    client, headers, ig, sessions, clock, account_id
+):
+    ConnectionTask(ig, clock, None, account_id=account_id)(sessions)
+    task = ReplyTask(ig, clock, account_id=account_id, per_minute=3)
+    make_rule(client, headers, channel="message", content=INFO_RULE)
+    comments = queue_comments(client, headers, ig, sessions, task, clock, 3)
+    for person in (PERSON, OTHER_PERSON):
+        clock.advance(seconds=1)
+        ig.add_message(person, "info")
+        task.poll_messages(sessions, ACCOUNT_ID, clock.now())
+
+    task.deliver(sessions)
+    assert [target for _, target, _ in ig.sent] == [PERSON, OTHER_PERSON, comments[0]]
+
+    clock.advance(seconds=61)
+    task.deliver(sessions)
+    assert [target for _, target, _ in ig.sent][3:] == comments[1:]
+
+
+def test_a_kind_at_its_cap_is_looked_at_once_per_pass(
+    client, headers, ig, sessions, clock, account_id
+):
+    ConnectionTask(ig, clock, None, account_id=account_id)(sessions)
+    task = ReplyTask(ig, clock, account_id=account_id, hourly_private_cap=1)
+    queue_comments(client, headers, ig, sessions, task, clock, 30)
+    task.deliver(sessions)
+    assert len(ig.sent) == 1
+    transactions = []
+    engine = sessions.kw["bind"]
+    listener = transactions.append
+    event.listen(engine, "begin", listener)
+
+    task.deliver(sessions)
+
+    event.remove(engine, "begin", listener)
+    assert len(ig.sent) == 1
+    assert len(transactions) == 3  # the queue, the pace and the cap, however long the queue is
+
+
+def test_more_comments_than_sqlite_takes_variables_are_recorded_once(sessions, clock, account_id):
+    comments = [
+        ("m1", Comment(str(n), PERSON, clock.now(), "hola")) for n in range(KNOWN_BATCH + 50)
+    ]
+    intake = Intake(account_id)
+
+    for _ in range(2):
+        with sessions() as session, session.begin():
+            connection = session.connection().connection.driver_connection
+            before = connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, KNOWN_BATCH + 10)
+            try:
+                intake.comments(session, ACCOUNT_ID, comments, clock.now(), Source.POLL)
+            finally:
+                connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, before)
+
+    assert count(sessions, Event) == len(comments)
+
+
+def test_a_pause_that_ended_does_not_hold_the_next_answer(
+    client, headers, ig, sessions, task, clock
+):
+    make_rule(client, headers, channel="message", content=INFO_RULE)
+    ig.add_message(PERSON, "hello")
+    task(sessions)
+    [conversation] = conversations(client, headers)
+    until = (clock.now() + timedelta(minutes=30)).isoformat()
+    client.post(
+        f"/v1/conversations/{conversation['id']}/pause", json={"until": until}, headers=headers
+    )
+    clock.advance(minutes=29)
+    ig.add_message(PERSON, "info")
+    task(sessions)
+    assert by_status(sessions) == [("skipped", "paused")]
+
+    clock.advance(minutes=1)
+    ig.add_message(PERSON, "info")
+    task(sessions)
+    assert [target for _, target, _ in ig.sent] == [PERSON]
+
+
+def test_a_conversation_whose_read_failed_is_read_again(client, headers, ig, sessions, task, clock):
+    make_rule(client, headers, channel="message", content=INFO_RULE)
+    ig.add_message(PERSON, "info")
+    ig.fail_next("list_messages", Unavailable("Instagram API 503"))
+    task(sessions)
+    assert deliveries(sessions) == []
+
+    clock.advance(minutes=2)
+    task(sessions)
+    assert [target for _, target, _ in ig.sent] == [PERSON]
+
+
+def test_the_cooldown_is_of_each_rule(client, headers, ig, sessions, task, clock):
+    make_rule(client, headers, channel="message", content=INFO_RULE)
+    make_rule(client, headers, channel="message", content=PRIVATE_ONLY)
+    ig.add_message(PERSON, "info")
+    task(sessions)
+    clock.advance(minutes=1)
+    ig.add_message(PERSON, "precio")
+    task(sessions)
+
+    assert [text.split(" ")[0] for _, _, text in ig.sent] == ["Hi", "DM"]
+
+
+def test_public_replies_do_not_count_against_the_private_cap(
+    client, headers, ig, sessions, clock, account_id
+):
+    ConnectionTask(ig, clock, None, account_id=account_id)(sessions)
+    capped = ReplyTask(ig, clock, account_id=account_id, hourly_private_cap=1)
+    make_rule(client, headers)
+    ig.add_comment(publish(ig), "precio")
+
+    capped(sessions)
+
+    assert sorted(op for op, _, _ in ig.sent) == ["reply_private", "reply_public"]
+
+
 # Polling health
 
 
@@ -2129,6 +2453,53 @@ def test_a_poll_that_read_nothing_is_not_recorded(ig, sessions, task, account_id
     task(sessions)
 
     assert polled_at(sessions, account_id) is None
+
+
+@pytest.mark.parametrize(
+    ("code", "counts"), [(10, False), (200, False), (299, False), (100, True), (300, True)]
+)
+@pytest.mark.parametrize("operation", ["list_comments", "list_messages"])
+def test_a_poll_refused_for_lack_of_permission_is_not_recorded(
+    ig, sessions, task, account_id, operation, code, counts
+):
+    publish(ig)
+    ig.add_message(PERSON, "hola")
+    ig.fail_next(operation, Refused("Instagram API 403", code=code))
+
+    task(sessions)
+
+    assert (polled_at(sessions, account_id) is not None) is counts
+
+
+@pytest.mark.parametrize(
+    ("codes", "counts"),
+    [
+        ([100, 10], False),  # nothing could be read, and not only because it is gone
+        ([10, 100], False),
+        ([100, 100], True),  # both are gone: there was nothing to read
+        ([None, 10], True),  # one was read
+    ],
+)
+@pytest.mark.parametrize("operation", ["list_comments", "list_messages"])
+def test_what_is_gone_does_not_hide_a_missing_permission(
+    ig, sessions, task, account_id, operation, codes, counts
+):
+    for person in (PERSON, OTHER_PERSON):
+        publish(ig)
+        ig.add_message(person, "hola")
+    original, left = getattr(ig, operation), list(codes)
+
+    def answer(target):
+        code = left.pop(0)
+        if code is None:
+            return original(target)
+        raise Refused("Instagram API 400", code=code)
+
+    setattr(ig, operation, answer)
+    task(sessions)
+
+    assert left == []
+    assert (polled_at(sessions, account_id) is not None) is counts
 
 
 def _account(**fields):

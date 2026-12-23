@@ -43,3 +43,8 @@ class CredentialUnavailable(InstagramError):
 class Unavailable(InstagramError):
     """No usable answer: 5xx, a server fault under any status, timeout or lost connection. A write
     may or may not have happened."""
+
+
+class NotSent(Unavailable):
+    """The connection was never made (no DNS answer, or refused), so nothing was sent. Only that
+    proves it: a timeout or a reset can come after Instagram has the request."""
