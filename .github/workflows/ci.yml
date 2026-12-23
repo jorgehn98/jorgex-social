@@ -76,6 +76,33 @@ jobs:
           docker compose up -d --build --wait --wait-timeout 180
           test "$(revision)" = "$newest"
           curl -fsS http://127.0.0.1:8000/health
+      # "Backups" and "Restore" in INSTALL.md: what changed after the backup is gone, and nothing
+      # acts by itself.
+      - run: |
+          query() {
+            docker compose exec -T api python -c "import sqlite3, sys; print(*sqlite3.connect('/data/jorgex-social.db').execute(sys.argv[1]).fetchone())" "$1"
+          }
+          docker compose exec -T api sh -c 'mkdir -p /data/media && echo kept > /data/media/ci'
+          install -d -m 700 ~/jorgex-social-backups
+          docker compose exec api python -c "import sqlite3; sqlite3.connect('/data/jorgex-social.db').backup(sqlite3.connect('/data/backup.db'))"
+          docker compose cp api:/data/backup.db ~/jorgex-social-backups/jorgex-social-$(date +%F-%H%M%S).db
+          chmod 600 ~/jorgex-social-backups/*.db
+          docker compose exec api rm /data/backup.db
+          docker compose exec -T api tar -C /data -cf - media > ~/jorgex-social-backups/media-$(date +%F-%H%M%S).tar
+          printf 'only for this job\n' | docker compose exec -T api jorgex-social create-operator
+          test "$(query 'SELECT count(*) FROM operator')" = 1
+          test "$(query 'SELECT max(kill_switch) FROM connections')" = 0
+          timeout 120 docker compose stop
+          docker compose run --rm -T api rm -r /data/media
+          docker compose run --rm -T api jorgex-social restore < "$(ls ~/jorgex-social-backups/*.db)" > "$RUNNER_TEMP/restore-report.json"
+          docker compose run --rm -T api tar -C /data -xf - < "$(ls ~/jorgex-social-backups/*.tar)"
+          docker compose up -d --wait --wait-timeout 180
+          test "$(query 'SELECT count(*) FROM operator')" = 0
+          test "$(query 'SELECT min(kill_switch) FROM connections')" = 1
+          test "$(docker compose exec -T api cat /data/media/ci)" = kept
+          previous=$(python3 -c "import json, sys; print(json.load(open(sys.argv[1]))['previous_database'])" "$RUNNER_TEMP/restore-report.json")
+          test "$(docker compose exec -T api stat -c %a "$previous")" = 600
+          curl -fsS http://127.0.0.1:8000/health
       - if: failure()
         run: docker compose logs
       - if: always()

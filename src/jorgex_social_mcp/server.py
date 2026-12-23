@@ -101,7 +101,8 @@ publish_unresolved incident.
 post with `get_post` first.
 - The kill switch turns on by itself when Instagram restricts the account (account_restricted \
 incident). Never turn it off with `set_kill_switch` on your own after that: a human must first \
-check Account Status in the Instagram app. Calls that succeed prove nothing.
+check Account Status in the Instagram app. Calls that succeed prove nothing. Never turn it off \
+after a restored backup either (`audit_log`: kill_switch.on, cause restored) unless a human asks.
 - Never `resume_conversation` a paused_forever conversation unless a human asks: it lifts that \
 person's opt-out.
 
@@ -607,6 +608,9 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         account as restricted, and that incident holds Meta's code and subcode. After a restriction
         the API can keep answering while the account is limited, so calls that succeed prove
         nothing. Turning it off closes the incident, and if Instagram refuses again both come back.
+        Nor after a restored backup (audit_log: kill_switch.on with cause restored): the service
+        does not know what it published or answered since, so a scheduled post may already be live.
+        A human checks that first and asks for it.
 
         On: the service stops writing to the network for that account (no publishing, no replies);
         scheduled posts stay scheduled and replies due meanwhile are skipped for good. Off: due
