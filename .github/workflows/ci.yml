@@ -83,7 +83,7 @@ jobs:
             docker compose exec -T api python -c "import sqlite3, sys; print(*sqlite3.connect('/data/jorgex-social.db').execute(sys.argv[1]).fetchone())" "$1"
           }
           json() { python3 -c "import json, sys; print(json.load(sys.stdin)[sys.argv[1]])" "$1"; }
-          # A draft with a file, and a token that must not come back to life.
+          # A draft with a file, and a token to revoke after restoring, before the services start.
           echo placeholder | docker compose exec -T api jorgex-social connect-instagram
           token=$(docker compose exec -T api jorgex-social create-token --name ci --account simulated_account --grant posts=write | json token)
           media=$(printf '\xff\xd8\xff\xe0 a draft' | curl -fsS --data-binary @- -H 'Content-Type: image/jpeg' -H "Authorization: Bearer $token" http://127.0.0.1:8000/v1/media | json id)
@@ -109,6 +109,8 @@ jobs:
           test "$(query 'SELECT min(kill_switch) FROM connections')" = 1
           test "$(query 'SELECT count(*) FROM posts')" = 1
           test "$(query 'SELECT count(*) FROM api_tokens WHERE revoked_at IS NULL')" = 0
+          read -r file sha256 <<< "$(query 'SELECT relative_path, sha256 FROM media')"
+          test "$(docker compose exec -T api sha256sum "/data/media/$file" | cut -d ' ' -f 1)" = "$sha256"
           test "$(docker compose exec -T api stat -c %a "$(json previous_database < "$report")")" = 600
           curl -fsS http://127.0.0.1:8000/health
       - if: failure()

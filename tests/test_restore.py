@@ -385,6 +385,7 @@ def test_a_failure_on_the_last_step_keeps_both(settings, env, monkeypatch, resto
     [kept] = files(settings) - there
     kept = settings.database_path.with_name(kept)
     assert str(kept) in str(failed.value) and "Run restore again" in str(failed.value)
+    assert "free some first" in str(failed.value)
     assert contents(settings.database_path) == contents(kept) == before
 
 

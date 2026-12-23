@@ -285,7 +285,8 @@ def put_in_place(prepared: Path, live: Path, now: datetime) -> dict[str, Any]:
             raise NotFinished(
                 f"{str(exc) or 'interrupted'}\nThe live database is either as it was or already "
                 f"restored, never in between, and the previous one is in {kept}. Run restore again "
-                "before you start the services."
+                "before you start the services. If the disk ran out of room, free some first: each "
+                "try keeps another copy."
             ) from None
     else:
         # One file, with nothing pending in a WAL.

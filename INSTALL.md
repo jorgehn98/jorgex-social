@@ -752,14 +752,16 @@ can hold the webhook's app secret, so keep it with the key and not with the data
 A restored database is the one of the day of the backup: it does not know what was published,
 answered, revoked or opted out of since. So `jorgex-social restore` leaves **every account with its
 kill switch on**, and nothing is published or answered until you turn it off. No rule answers what
-was written before the restore, and every browser is signed out.
+was written before the restore, unless Meta's webhook notifies a comment late: it only gives the
+time of the notification. Every browser is signed out.
 
 It is for lost or damaged data, not to change version (see [Rolling back](#rolling-back)). Restore
 only backups you made yourself: the service trusts what they say, the paths of its files included.
 Never copy a backup over the database by hand: what SQLite left next to the old one would mix with
 it.
 
-1. Stop both services. A publication in progress can take up to 20 minutes:
+1. Stop both services. A publication in progress can take up to 20 minutes. On a new server there is
+   nothing to stop: go to step 2.
 
    ```sh
    docker compose stop
@@ -788,7 +790,7 @@ it.
 
    | In the report | What to do |
    | --- | --- |
-   | `secret_key` | `problem` must be `null`. If not, put back the key the backup was made with (step 2). Without that key, run `migrate` if the file is missing, which creates a new one, then `enroll-totp`, and `connect-instagram` for each account in `unreadable_credentials`, each with `docker compose run --rm api jorgex-social`. |
+   | `secret_key` | `problem` must be `null`. If not, put back the key the backup was made with (step 2). Without that key, run `migrate` if the file is missing, which creates a new one, then `enroll-totp`, and `connect-instagram` for each account in `unreadable_credentials`, each with `docker compose run --rm api jorgex-social`. `connect-instagram` works in the mode the service is in, simulation or real: leave the accounts of the other one for when you switch. |
    | `active_tokens`, `active_grants` | The ones you had revoked since the backup work again, and can even turn the switch off. Revoke them now with the commands below. |
 
    ```sh
@@ -806,9 +808,10 @@ it.
    docker compose exec api python -c "import sqlite3; print(*sqlite3.connect('/data/jorgex-social.db').execute('SELECT network, username, replies_polled_at FROM connections'), sep='\n')"
    ```
 
-   Repeat the second command until each connected account of `instagram` shows a time (UTC) later
-   than the restore, which takes a couple of minutes. In real mode the `simulation` account is never
-   polled. Nor is one whose credential does not work: run `connect-instagram` again for it.
+   Repeat the second command until each connected account of the mode the service is in shows a time
+   (UTC) later than the restore, which takes a couple of minutes. Those are the ones of the network
+   `instagram` in real mode, and `simulation` in simulation: the others are never polled. If one of
+   them does not get there because its credential does not work, run `connect-instagram` again for it.
 6. Go through the rest of the report, account by account:
 
    | In the report | What to do |
