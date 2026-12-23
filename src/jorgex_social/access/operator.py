@@ -133,6 +133,11 @@ def provisioning_uri(secret: str) -> str:
     return pyotp.TOTP(secret).provisioning_uri(name="operator", issuer_name=TOTP_ISSUER)
 
 
+def totp_secret(key: bytes, operator: Operator) -> str:
+    """Raises crypto.SecretKeyError if the key is not the one it was sealed with."""
+    return crypto.decrypt(key, operator.totp_secret_encrypted, TOTP_CONTEXT)
+
+
 def totp_step(secret: str, code: str, now: datetime, after: int | None) -> int | None:
     """The time step `code` belongs to, allowing one step of clock drift either way, or None.
     Steps up to `after` are refused, so a code (or an older one) is never accepted twice."""
@@ -238,10 +243,18 @@ def log_in(
         if operator.totp_secret_encrypted is None:
             log.warning("sign-in refused: the operator has no TOTP enrolled; run enroll-totp")
         else:
-            secret = crypto.decrypt(
-                crypto.load_key(key_file), operator.totp_secret_encrypted, TOTP_CONTEXT
-            )
-            step = totp_step(secret, code, now, operator.totp_last_step)
+            try:
+                secret = totp_secret(crypto.load_key(key_file), operator)
+            except crypto.SecretKeyError:
+                # Answered and recorded as a wrong code: an error here, and only here, would tell
+                # that the password is right.
+                log.error(
+                    "sign-in refused: the secret key does not open the second factor; restore the "
+                    "key it was enrolled with, or run enroll-totp",
+                    extra={"path": str(key_file)},
+                )
+            else:
+                step = totp_step(secret, code, now, operator.totp_last_step)
     with write() as session, session.begin():
         # Read again under the write lock: a concurrent sign-in may have used the same code or
         # changed the password since.
