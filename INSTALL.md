@@ -24,6 +24,7 @@ connect again with `connect-instagram`.
 - [Webhook](#webhook)
 - [Backups](#backups)
 - [Upgrade](#upgrade)
+- [Rolling back](#rolling-back)
 
 ## Requirements
 
@@ -774,6 +775,65 @@ running, and starts the new worker once `api` is healthy again. On stop, the wor
 publication in progress before exiting, so an upgrade or `docker compose down` can take up to
 20 minutes while one is running.
 
-To roll back, check out the previous version and run the same command; if its migrations are
-incompatible with the newer database, restore the backup as well. You are responsible for keeping
-your installation updated.
+Each migration is applied whole or not at all, so if one is interrupted `api` runs it again when it
+restarts. You are responsible for keeping your installation updated.
+
+## Rolling back
+
+An earlier version does not start on a database a newer one has migrated: its `migrate` stops with
+an error. Take the database back first, **with the newer version still in place**, since only that one has
+the migrations to undo. What you did since the upgrade stays, except what the table below lists.
+
+1. Find the revision the earlier version needs. `<earlier>` is its tag or commit; `git reflog` shows
+   the one you ran before the last `git pull`:
+
+   ```sh
+   git ls-tree --name-only <earlier> src/jorgex_social/migrations/versions/
+   ```
+
+   It is the number the last file starts with, for example `0019`. If the newer version ends in the
+   same number (`git ls-tree --name-only HEAD src/jorgex_social/migrations/versions/`), there is
+   nothing to undo: skip step 4.
+2. Back up the database, as in [Backups](#backups). If `api` does not stay up, use
+   `docker compose run --rm api` there instead of `docker compose exec api`.
+3. Stop both services. As in an upgrade, a publication in progress can take up to 20 minutes:
+
+   ```sh
+   docker compose stop
+   ```
+
+4. Undo the migrations. It prints the revision it left and the one it reached, and refuses while a
+   worker is running:
+
+   ```sh
+   docker compose run --rm api jorgex-social downgrade 0019
+   ```
+
+   If you already built the earlier version, this says that the database is from a newer one: check
+   the newer version out again, run `docker compose build` and repeat.
+5. Change version and start:
+
+   ```sh
+   git checkout <earlier>
+   docker compose up -d --build
+   ```
+
+What each step back drops, newest first. Going back to `0017`, for example, undoes `0020`, `0019`
+and `0018`:
+
+| Undoing | What is lost or changed | Refuses when |
+| --- | --- | --- |
+| `0020` | The end of each rule (`expires_at`). Active rules that had one are turned off. | |
+| `0019` | When each account's comments and messages were last polled. | |
+| `0018` | The AI label of every post. Scheduled posts with the label go back to draft. | A post with the label is `publishing` or `outcome_unknown`. |
+| `0017` | Which account each API token and OAuth grant works on. | There is more than one Instagram account, since upgrading again could not tell whose each one is. |
+| `0016` | The account of each audit log entry. The kill switch becomes one for the installation, on if any account had it on. Run `connect-instagram` again afterwards: the earlier version may not open the stored credential. | Posts of the simulated and the real account share an `idempotency_key`. |
+| `0015` | The trial setting of every reel. Scheduled trial reels go back to draft. | A trial reel is `publishing` or `outcome_unknown`. |
+
+A step back that refuses changes nothing and says why, but the ones before it are already done, and
+what they dropped does not come back. `docker compose up -d` then takes the database up again on the
+newer version, where you can let the post finish or resolve it before you start over. To avoid that,
+check the last column first.
+
+A backup is not the way to change version; it is for lost or damaged data. Restoring one brings back
+the state of the day it was taken, so posts and replies sent since then could go out twice.

@@ -71,7 +71,7 @@ curl http://127.0.0.1:8000/health      # {"status":"ok","simulation":true}
 
 [INSTALL.md](INSTALL.md) covers the rest: connecting each own account, API tokens, the reverse
 proxy, the web interface, creating your Meta app step by step, switching to real mode, the webhook,
-backups and upgrades.
+backups, upgrades and rolling back.
 
 ## Before you use it
 

@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -199,7 +200,7 @@ def test_a_second_worker_on_the_same_database_refuses_to_start(settings, monkeyp
     monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
     first = acquire_worker_lock(settings)
     try:
-        with pytest.raises(SystemExit, match="another worker"):
+        with pytest.raises(SystemExit, match="worker is already running"):
             main(["worker"])
     finally:
         first.close()
@@ -553,3 +554,132 @@ def test_worker_health_counts_a_publish_in_progress_as_busy(
     else:  # older than any live attempt: the worker died in it
         with pytest.raises(SystemExit, match="simulated_account"):
             main(["worker-health"])
+
+
+# Going back to an earlier version
+
+
+def revision(settings) -> str:
+    with closing(sqlite3.connect(settings.database_path)) as db:
+        return db.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+
+
+def set_revision(settings, value) -> None:
+    with closing(sqlite3.connect(settings.database_path)) as db, db:
+        db.execute("UPDATE alembic_version SET version_num = ?", (value,))
+
+
+def test_downgrade_says_where_it_went_and_migrate_comes_back(settings, monkeypatch, capsys):
+    env_for(monkeypatch, settings)
+    settings.secret_key_file.unlink()
+    newest = revision(settings)
+
+    main(["downgrade", "0018"])
+
+    assert json.loads(capsys.readouterr().out) == {"from": newest, "to": "0018"}
+    assert revision(settings) == "0018"
+    assert not settings.secret_key_file.exists()
+
+    main(["migrate"])
+    assert revision(settings) == newest
+
+
+def test_downgrade_refuses_while_a_worker_runs(settings, monkeypatch):
+    from jorgex_social.cli import acquire_worker_lock
+
+    env_for(monkeypatch, settings)
+    newest = revision(settings)
+    with acquire_worker_lock(settings), pytest.raises(SystemExit, match="worker is already"):
+        main(["downgrade", "0019"])
+
+    assert revision(settings) == newest
+    main(["downgrade", "0019"])
+    assert revision(settings) == "0019"
+
+
+@pytest.mark.parametrize("value", ["0019", "0020", "9999", "001", "base", "head", "-1", ""])
+def test_downgrade_only_takes_an_earlier_revision(settings, monkeypatch, value):
+    env_for(monkeypatch, settings)
+    main(["downgrade", "0019"])
+
+    with pytest.raises(SystemExit, match="is not a revision earlier than the database's, 0019"):
+        main(["downgrade", value])
+
+    assert revision(settings) == "0019"
+
+
+def test_downgrade_refuses_a_database_nobody_migrated(tmp_path, monkeypatch):
+    path = tmp_path / "empty.db"
+    path.touch()
+    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(path))
+
+    with pytest.raises(SystemExit, match="is not a revision earlier than the database's, None"):
+        main(["downgrade", "0019"])
+
+
+def test_downgrade_needs_a_database(tmp_path, monkeypatch):
+    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(tmp_path / "none" / "none.db"))
+
+    with pytest.raises(SystemExit, match="there is no database at"):
+        main(["downgrade", "0019"])
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_refused_downgrade_says_why_and_where_it_stopped(settings, monkeypatch):
+    env_for(monkeypatch, settings)
+    with closing(sqlite3.connect(settings.database_path)) as db, db:
+        db.execute(
+            "INSERT INTO connections (id, network, external_account_id, username, status)"
+            " VALUES ('c', 'instagram', '1784', 'account', 'ok')"
+        )
+        db.execute(
+            "INSERT INTO posts (id, account_id, type, status, caption, ai_generated,"
+            " content_hash, created_at, updated_at)"
+            " VALUES ('p', 'c', 'image', 'publishing', 'c', 1, 'h', 't', 't')"
+        )
+
+    with pytest.raises(SystemExit) as refused:
+        main(["downgrade", "0016"])
+
+    assert str(refused.value).startswith("error: 1 post(s) with the AI label are publishing")
+    assert "the database is at revision 0018" in str(refused.value)
+    assert revision(settings) == "0018"
+
+
+def test_a_downgrade_the_rows_do_not_fit_is_an_error_without_their_data(settings, monkeypatch):
+    """The old idempotency key was the installation's, so two accounts may not share one."""
+    env_for(monkeypatch, settings)
+    with closing(sqlite3.connect(settings.database_path)) as db, db:
+        for network in ("instagram", "simulation"):
+            db.execute(
+                "INSERT INTO connections (id, network, external_account_id, username, status)"
+                " VALUES (?, ?, '1784', 'account', 'ok')",
+                (network, network),
+            )
+            db.execute(
+                "INSERT INTO posts (id, account_id, type, status, caption, idempotency_key,"
+                " content_hash, created_at, updated_at)"
+                " VALUES (?, ?, 'image', 'draft', 'c', 'same', 'h', 't', 't')",
+                (network, network),
+            )
+
+    with pytest.raises(SystemExit) as refused:
+        main(["downgrade", "0015"])
+
+    assert str(refused.value).startswith("error: UNIQUE constraint failed")
+    assert "the database is at revision 0016" in str(refused.value)
+    assert revision(settings) == "0016"
+
+
+@pytest.mark.parametrize("argv", [["migrate"], ["downgrade", "0019"]])
+def test_a_database_of_a_newer_version_is_named_as_such(settings, monkeypatch, argv):
+    env_for(monkeypatch, settings)
+    settings.secret_key_file.unlink()
+    set_revision(settings, "9999")
+
+    with pytest.raises(SystemExit, match='9999.*newer version.*"Rolling back" in INSTALL.md'):
+        main(argv)
+
+    assert revision(settings) == "9999"
+    assert not settings.secret_key_file.exists()

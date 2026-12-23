@@ -12,7 +12,10 @@ from importlib import resources
 import uvicorn
 from alembic import command
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
 from jorgex_social import logs, worker
@@ -52,8 +55,28 @@ def alembic_config(settings: Settings) -> Config:
     return config
 
 
+def current_revision(settings: Settings) -> str | None:
+    """The revision the database is at, None before its first migration. Exits when this version
+    does not have it: a newer one migrated the database, and only that one can take it back."""
+    engine = make_engine(settings, write=False)
+    try:
+        with engine.connect() as connection:
+            current = MigrationContext.configure(connection).get_current_revision()
+    finally:
+        engine.dispose()
+    known = {
+        r.revision for r in ScriptDirectory.from_config(alembic_config(settings)).walk_revisions()
+    }
+    if current is not None and current not in known:
+        raise SystemExit(
+            f"error: the database is at revision {current}, from a newer version of jorgex-social "
+            'than this one: see "Rolling back" in INSTALL.md'
+        )
+    return current
+
+
 def migrate(settings: Settings) -> None:
-    settings.database_path.parent.mkdir(parents=True, exist_ok=True)
+    current_revision(settings)  # exits if a newer version migrated the database
     command.upgrade(alembic_config(settings), "head")
     if ensure_key(settings.secret_key_file):
         log.warning(
@@ -267,9 +290,38 @@ def acquire_worker_lock(settings: Settings):
     except BlockingIOError:
         lock.close()
         raise SystemExit(
-            f"error: another worker is already running on this database ({path})"
+            f"error: a worker is already running on this database ({path}); stop it first"
         ) from None
     return lock
+
+
+def cmd_downgrade(args: argparse.Namespace, settings: Settings) -> None:
+    """Takes the database back to what an earlier version needs. It runs from the newer version,
+    the only one that has the migrations to undo. Each one is undone whole or not at all, so a
+    refusal halfway leaves the database at the last revision reached."""
+    if not settings.database_path.exists():
+        raise SystemExit(f"error: there is no database at {settings.database_path}")
+    config = alembic_config(settings)
+    with acquire_worker_lock(settings):
+        current = current_revision(settings)
+        down_from_current = ScriptDirectory.from_config(config).iterate_revisions(
+            current or "base", "base"
+        )
+        if args.revision not in {r.revision for r in down_from_current} - {current}:
+            raise SystemExit(
+                f"error: {args.revision!r} is not a revision earlier than the database's, {current}"
+            )
+        try:
+            command.downgrade(config, args.revision)
+        # A migration that refuses, or rows the earlier schema cannot hold. `orig` is SQLite's own
+        # message, without the statement or its values.
+        except (RuntimeError, DBAPIError) as exc:
+            reason = exc.orig if isinstance(exc, DBAPIError) else exc
+            raise SystemExit(
+                f"error: {reason}\nNothing is half done: the database is at revision "
+                f"{current_revision(settings)}, and `jorgex-social migrate` takes it back up."
+            ) from None
+    print(json.dumps({"from": current, "to": args.revision}))
 
 
 def worker_tasks(
@@ -421,6 +473,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("migrate", help="apply database migrations")
+    downgrade = sub.add_parser(
+        "downgrade",
+        help=(
+            "undo database migrations, to go back to an earlier version; run it from the newer "
+            "one with both services stopped"
+        ),
+    )
+    downgrade.add_argument("revision", help="the last migration the earlier version has")
 
     token = sub.add_parser(
         "create-token", help="create an API token for one account and print it once"
@@ -514,6 +574,8 @@ def main(argv: list[str] | None = None) -> None:
             case "migrate":
                 logs.configure()
                 migrate(settings)
+            case "downgrade":
+                cmd_downgrade(args, settings)
             case "create-token":
                 cmd_create_token(args, settings)
             case "revoke-token":

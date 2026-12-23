@@ -149,6 +149,17 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Before any DDL: where the upgrade could not tell whose each credential is, dropping their
+    # accounts would lose them for good and leave no way back up.
+    try:
+        _unambiguous_account(op.get_bind())
+    except RuntimeError:
+        accounts = _scalar(op.get_bind(), "SELECT count(*) FROM connections")
+        raise RuntimeError(
+            f"this database has {accounts} accounts, and before this revision API tokens and "
+            "OAuth grants do not say which one they work on: upgrading again could not bind them. "
+            "It cannot go back past 0017."
+        ) from None
     for table in reversed(CREDENTIALS):
         with op.batch_alter_table(table, schema=None) as batch_op:
             batch_op.drop_constraint(f"fk_{table}_account_id_connections", type_="foreignkey")
