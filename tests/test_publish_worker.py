@@ -16,6 +16,7 @@ from jorgex_social.instagram.errors import (
     AccountRestricted,
     AuthError,
     CredentialUnavailable,
+    NotSent,
     Refused,
     Unavailable,
 )
@@ -347,10 +348,13 @@ def test_the_resolvers_listing_refreshes_the_recent_media(app, client, api, task
     assert recent.json()["fetched_at"] is not None
 
 
-def test_an_unknown_outcome_still_in_progress_waits(api, task, sessions, ig, clock, publishes):
+@pytest.mark.parametrize("error", [Unavailable("502"), NotSent("connection refused")])
+def test_an_unknown_outcome_still_in_progress_waits(
+    api, task, sessions, ig, clock, publishes, error
+):
     post_id = api.post()
     api.publish_now(post_id)
-    ig.fail_next("publish", Unavailable("502"))
+    ig.fail_next("publish", error)
     task.publish_due(sessions)
     assert api.get(post_id)["status"] == "outcome_unknown"
     ig.container_status = lambda container_id: ContainerStatus.IN_PROGRESS
@@ -899,10 +903,17 @@ def meta_error(status, code, subcode=None):
     return caught.value
 
 
-PASSING = [Unavailable("timed out"), meta_error(400, -1, 2207032), meta_error(400, 4)]
+PASSING = [
+    Unavailable("timed out"),
+    NotSent("refused"),
+    meta_error(400, -1, 2207032),
+    meta_error(400, 4),
+]
 
 
-@pytest.mark.parametrize("error", PASSING, ids=["timeout", "server fault", "rate limit"])
+@pytest.mark.parametrize(
+    "error", PASSING, ids=["timeout", "not sent", "server fault", "rate limit"]
+)
 @pytest.mark.parametrize("operation", ["create_container", "container_status"])
 def test_a_passing_error_before_publishing_does_not_lose_the_post(
     api, task, sessions, ig, operation, error

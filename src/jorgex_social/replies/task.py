@@ -31,6 +31,7 @@ from jorgex_social.instagram.errors import (
     AuthError,
     CredentialUnavailable,
     InstagramError,
+    NotSent,
     RateLimited,
     Refused,
 )
@@ -63,15 +64,21 @@ RECENT_MEDIA_TO_POLL = 50
 # webhook_silent: the webhook has delivered nothing for this long while polling found activity
 # from the same period.
 WEBHOOK_SILENCE = timedelta(hours=24)
+# Polling can read something moments before its notification arrives, so only activity at least
+# this old counts as missed by the webhook.
+WEBHOOK_MARGIN = timedelta(minutes=10)
 # worker-health: how long an account may go without a completed poll, or this many intervals (the
 # longer of the poll's and the worker's pass) when that is longer.
 POLL_STALE_AFTER = timedelta(minutes=30)
 POLL_STALE_INTERVALS = 5
 
-# Nothing was sent and the cause affects every send: stop and try again on the next poll.
-_RETRY_LATER = (CredentialUnavailable, AuthError, RateLimited)
+# Nothing was sent and the cause affects every send: stop and try again on the next poll. A rate
+# limit is not here: it holds only its own kind of reply.
+_RETRY_LATER = (CredentialUnavailable, AuthError, NotSent)
 # A poll goes through many media and conversations; on these, the rest would only fail the same way.
-_STOP_POLL = (*_RETRY_LATER, AccountRestricted)
+_STOP_POLL = (CredentialUnavailable, AuthError, RateLimited, AccountRestricted)
+# Meta's codes for a permission that is not granted or was removed.
+_PERMISSION_CODES = {10, *range(200, 300)}
 
 
 def _log_failure(what: str, exc: Exception, **extra) -> None:
@@ -103,8 +110,10 @@ class PollFailed(Exception):
 def _poll_broken(exc: Exception) -> bool:
     """Whether a failure on one media or conversation says the poll itself is not working. One
     that Instagram refuses for good (deleted, say, while a rule still names it) is that object's
-    problem, not the poll's."""
-    return not (isinstance(exc, Refused) and not exc.transient)
+    problem, not the poll's, unless what is missing is the permission to read them."""
+    if isinstance(exc, Refused) and not exc.transient:
+        return exc.code in _PERMISSION_CODES
+    return True
 
 
 def stalled(accounts: Iterable[Connection], now: datetime, interval: timedelta) -> list[Connection]:
@@ -174,9 +183,13 @@ class ReplyTask:
         )
         self._started = clock.now()
         self._last_poll: datetime | None = None
-        # Set when a send failed in a way that affects every send (rate limit, credential,
-        # restriction): sending waits for the next poll instead of hitting Instagram on every pass.
+        # Set when sends cannot work or would be wasted (credential, restriction, no usable answer,
+        # a poll that read nothing): sending waits for the next poll instead of hitting Instagram,
+        # or spending a reply, on every pass.
         self._hold_sends = False
+        # The kinds of reply Instagram has rate limited, which wait for the next poll too. Meta
+        # counts them apart, so the others go on.
+        self._held_kinds: set[Action] = set()
         # Conversation id -> the activity already read. In memory: after a restart every recent
         # conversation is read once more, and the events' unique key drops what was seen.
         self._read: dict[str, datetime] = {}
@@ -187,6 +200,7 @@ class ReplyTask:
         if polling:
             self._last_poll = now
             self._hold_sends = False
+            self._held_kinds.clear()
             own = self._own_account(sessions)
             if own is None:
                 log.warning("no connected account yet; not polling comments or messages")
@@ -200,6 +214,8 @@ class ReplyTask:
                 ]
                 if all(completed):
                     _isolated("poll record", self._record_poll, sessions, now)
+                elif not any(completed):
+                    self._hold_sends = True
         if not self._hold_sends:
             _isolated("delivery", self.deliver, sessions)
         if polling:
@@ -299,6 +315,8 @@ class ReplyTask:
     # Sending
 
     def deliver(self, sessions: sessionmaker) -> None:
+        """Answers to direct messages first, since someone is waiting in a conversation, and then
+        the replies to comments; within each, the oldest first."""
         with sessions() as session:
             pending = session.execute(
                 select(Delivery.id, Delivery.action)
@@ -306,15 +324,20 @@ class ReplyTask:
                     Delivery.account_id == self.account_id,
                     Delivery.status == DeliveryStatus.PENDING,
                 )
-                .order_by(Delivery.created_at, Delivery.id)
+                .order_by(Delivery.action != Action.MESSAGE, Delivery.created_at, Delivery.id)
             ).all()
+        capped: set[str] = set()
         for delivery_id, action in pending:
+            # Each kind waits for its own cap or rate limit; the others go on. Before anything that
+            # opens a transaction: thousands can be waiting.
+            if action in capped or action in self._held_kinds:
+                continue
             # At the pace or the hourly limit the rest stay pending, untouched, for a later pass:
             # they go out once enough of the last hour has passed.
             if self._hold_sends or self._at_pace_limit(sessions):
                 return
-            # Each kind waits for its own cap; the others go on.
             if self._at_hourly_cap(sessions, Action(action)):
+                capped.add(action)
                 continue
             try:
                 send = self._prepare(sessions, delivery_id)
@@ -459,22 +482,27 @@ class ReplyTask:
                     result = self.instagram.reply_private(send.target, send.text)
                 case Action.MESSAGE:
                     result = self.instagram.send_message(send.target, send.text)
-        except _RETRY_LATER as exc:
-            # Nothing went out: back to pending, and it is checked again before the next try.
+        except (*_RETRY_LATER, RateLimited) as exc:
+            # Nothing went out: back to pending, and it is checked again before the next try. Held
+            # first, here and below: if the commit fails, the next delivery must still not be sent.
+            if isinstance(exc, RateLimited):
+                self._held_kinds.add(send.action)
+            else:
+                self._hold_sends = True
             log.warning(
                 "reply not sent; retrying on the next poll",
                 extra={"delivery_id": send.delivery_id, "error": str(exc)},
             )
             with sessions() as session, session.begin():
                 session.get_one(Delivery, send.delivery_id).attempted_at = None
-            self._hold_sends = True
         except AccountRestricted as exc:
-            # Set first: if the commit below fails, the next delivery must still not be sent.
             self._hold_sends = True
             self._end(sessions, send, DeliveryStatus.FAILED, Reason.REFUSED, error=exc)
         except Refused as exc:
             self._end(sessions, send, DeliveryStatus.FAILED, Reason.REFUSED, error=exc)
         except InstagramError as exc:
+            # It may have gone out, so it is spent. The rest are not spent on the same outage.
+            self._hold_sends = True
             self._end(sessions, send, DeliveryStatus.FAILED, Reason.UNKNOWN, error=exc)
         else:
             self._end(sessions, send, DeliveryStatus.SENT, result_ref=result)
@@ -557,8 +585,8 @@ class ReplyTask:
     def watch_webhook(self, sessions: sessionmaker, now: datetime) -> None:
         """Opens webhook_silent when the webhook is configured, has delivered nothing for a day
         (counting from this worker's start if it never has), and polling found a comment or a
-        message from that day first. A valid notification closes it (replies/webhook.py); so does
-        turning the webhook off."""
+        message from that day first, more than WEBHOOK_MARGIN old. A valid notification closes it
+        (replies/webhook.py); so does turning the webhook off."""
         with sessions() as session, session.begin():
             account = session.get(Connection, self.account_id)
             if account is None:
@@ -577,6 +605,7 @@ class ReplyTask:
                     Event.account_id == account_id,
                     Event.source == Source.POLL,
                     Event.occurred_at > now - WEBHOOK_SILENCE,
+                    Event.occurred_at < now - WEBHOOK_MARGIN,
                 )
             )
             if missed:

@@ -930,8 +930,11 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         offset: Offset = None,
     ) -> str:
         """Automatic replies, newest first: what was sent, or why not. sent means Instagram accepted
-        the reply, not that it was delivered. Replies go out at a limited pace per minute, and
-        public ones have their own, lower hourly cap, so a pending one may simply be waiting.
+        the reply, not that it was delivered. Replies go out at a limited pace per minute, answers
+        to direct messages before replies to comments and each from the oldest, and public ones have
+        their own, lower hourly cap, so a pending one may simply be waiting. It also waits for a
+        later poll when Instagram limits the rate of its kind of reply, cannot be reached or rejects
+        the credential.
         already_answered: each rule answers a person once per post. cooldown: the rule answered that
         person's messages a moment ago. Neither counts a refused reply, and both count an unknown
         one, which may have gone out. window_closed includes public

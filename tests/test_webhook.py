@@ -910,6 +910,7 @@ def test_webhook_silent_opens_after_a_silent_day_and_closes_on_the_next_notifica
 
     clock.advance(hours=24, minutes=1)
     ig.add_comment(media, "otra")
+    clock.advance(minutes=11)
     task(sessions)
     assert open_incidents(sessions) == 1
 
@@ -917,6 +918,23 @@ def test_webhook_silent_opens_after_a_silent_day_and_closes_on_the_next_notifica
     assert open_incidents(sessions) == 0
     with sessions() as session:
         assert session.scalar(select(Connection.webhook_notified_at)) == clock.now()
+
+
+def test_a_poll_just_ahead_of_the_notification_does_not_open_webhook_silent(
+    client, headers, ig, sessions, task, clock
+):
+    media = publish(ig)
+    clock.advance(hours=26)
+    comment_id = ig.add_comment(media, "hola")
+    clock.advance(minutes=9)
+    task(sessions)
+    assert open_incidents(sessions) == 0
+
+    clock.advance(minutes=2)
+    task(sessions)
+    assert open_incidents(sessions) == 1  # it never came
+    notify(client, comment_payload(comment_id, media, "hola", at=clock.now()))
+    assert open_incidents(sessions) == 0
 
 
 def test_notifications_for_another_account_do_not_count_as_the_webhook_working(
@@ -936,6 +954,7 @@ def test_notifications_for_another_account_do_not_count_as_the_webhook_working(
     foreign()
     clock.advance(hours=1, minutes=1)
     ig.add_comment(media, "otra")
+    clock.advance(minutes=11)
     task(sessions)
     assert open_incidents(sessions) == 1
     foreign()
@@ -958,6 +977,7 @@ def test_a_notification_with_nothing_usable_does_not_count_as_the_webhook_workin
     task(sessions)
     clock.advance(hours=24, minutes=1)
     ig.add_comment(media, "otra")
+    clock.advance(minutes=11)
     task(sessions)
     assert open_incidents(sessions) == 1
 
@@ -995,6 +1015,7 @@ def test_webhook_silent_stays_closed_while_notifications_arrive(client, ig, sess
     notify(client, comment_payload("908", media, "hola", at=clock.now()))
     clock.advance(hours=2)
     ig.add_comment(media, "hola")
+    clock.advance(minutes=11)
     task(sessions)
 
     assert open_incidents(sessions) == 0
@@ -1007,6 +1028,7 @@ def test_without_the_webhook_configured_webhook_silent_never_opens(ig, sessions,
     task(sessions)
     clock.advance(hours=25)
     ig.add_comment(media, "hola")
+    clock.advance(minutes=11)
     task(sessions)
 
     assert open_incidents(sessions) == 0

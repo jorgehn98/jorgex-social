@@ -1,4 +1,5 @@
 import json
+import socket
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from http.client import HTTPException
@@ -11,6 +12,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from jorgex_social.instagram.errors import (
     AccountRestricted,
     AuthError,
+    NotSent,
     RateLimited,
     Refused,
     Unavailable,
@@ -255,7 +257,12 @@ class InstagramClient:
         try:
             status, raw = self._transport(method, url, headers, body)
         except (URLError, TimeoutError, OSError, HTTPException) as exc:
-            raise Unavailable(f"Instagram API connection error: {exc}") from None
+            # urllib wraps what stops it from connecting in a URLError with the cause as `reason`.
+            never_connected = isinstance(
+                getattr(exc, "reason", None), (socket.gaierror, ConnectionRefusedError)
+            )
+            error = NotSent if never_connected else Unavailable
+            raise error(f"Instagram API connection error: {exc}") from None
         if status >= 400:
             raise _error(status, raw)
         try:

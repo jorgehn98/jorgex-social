@@ -1,6 +1,8 @@
 import json
+import socket
 from datetime import UTC, datetime, timedelta
 from http.client import IncompleteRead
+from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -9,6 +11,7 @@ from jorgex_social.instagram.client import InstagramClient
 from jorgex_social.instagram.errors import (
     AccountRestricted,
     AuthError,
+    NotSent,
     RateLimited,
     Refused,
     Unavailable,
@@ -153,6 +156,38 @@ def test_error_classification(response, error):
 
     with pytest.raises(error):
         ig.publish("1")
+
+
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        (URLError(socket.gaierror(-2, "Name or service not known")), NotSent),
+        (URLError(ConnectionRefusedError(111, "Connection refused")), NotSent),
+        # The request may have reached Instagram.
+        (URLError(TimeoutError("timed out")), Unavailable),
+        (URLError(ConnectionResetError(104, "Connection reset by peer")), Unavailable),
+        (URLError("unknown url type"), Unavailable),
+        (TimeoutError("timed out"), Unavailable),
+        (ConnectionResetError(104, "Connection reset by peer"), Unavailable),
+    ],
+)
+def test_only_a_connection_never_made_proves_that_nothing_was_sent(failure, error):
+    ig, _ = client(failure)
+
+    with pytest.raises(Unavailable) as caught:
+        ig.reply_private("1", "Hi")
+
+    assert type(caught.value) is error
+
+
+def test_a_refused_connection_is_told_apart_by_the_real_transport():
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))  # not listening, so connecting to it is refused
+        port = taken.getsockname()[1]
+        ig = InstagramClient(TOKEN, "1", base_url=f"http://127.0.0.1:{port}")
+
+        with pytest.raises(NotSent):
+            ig.reply_private("1", "Hi")
 
 
 @pytest.mark.parametrize(
