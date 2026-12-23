@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 
 from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint
@@ -49,6 +49,13 @@ class PostStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+# media_publish can answer with an error and the post go live anyway, even moments later and with
+# the container still reading FINISHED. So an unproven one is looked for in the listing for this
+# long before its container is published again, once and never more, and nobody can settle it as not
+# published before: what they saw could be older than the post.
+PUBLISH_RETRY_AFTER = timedelta(minutes=5)
+
+
 class AttemptResult(StrEnum):
     IN_PROGRESS = "in_progress"
     OK = "ok"
@@ -59,6 +66,8 @@ class AttemptResult(StrEnum):
 
 class Resolution(StrEnum):
     PUBLISHED = "published"
+    # On an attempt followed by another with the same container it proves nothing: only that the
+    # container was tried again.
     NOT_PUBLISHED = "not_published"
     MANUAL = "manual"
 

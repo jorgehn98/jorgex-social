@@ -242,19 +242,23 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
 
         What its status asks of you:
         - scheduled or publishing: wait.
-        - published: done; permalink may be null.
+        - published: done; permalink may be null. external_ref too: Instagram confirmed the post
+          without giving its id, and the service fills it if it finds the post in the listing in the
+          next 15 minutes. It stays null for a story.
         - failed: see failure, and schedule it again once its cause is fixed. To change it, create a
           new post.
         - outcome_unknown: the service cannot tell whether Instagram published the post and keeps
           checking: it looks for the post in the account's listing and, after five minutes, may
-          publish the same container again, once. After an hour it opens a publish_unresolved
-          incident. Never schedule it again to retry: it could publish twice. See resolve_post.
+          publish the same container again, once, if Instagram still has it ready. After an hour it
+          opens a publish_unresolved incident. Never schedule it again to retry: it could publish
+          twice. See resolve_post. An attempt resolved_as not_published with another attempt after
+          it on the same container_ref proves nothing: it only means the container was tried again.
 
         Some values of failure:
         - missed_schedule: its time passed by more than the grace window with the worker down, the
-          kill switch on or the credential unreadable, or by more than two hours for any reason. A
-          post delayed only because the worker was busy goes out up to two hours late. Schedule it
-          again.
+          kill switch on or the credential unreadable, or by more than two hours (or the grace
+          window, if longer) for any reason, preparing its media included. A post delayed only
+          because the worker was busy goes out late within that limit. Schedule it again.
         - daily_limit: 50 posts were already published in the last 24 hours, so it failed without
           reaching Instagram. Schedule it again for later.
         - kill_switch: its containers were being made when the kill switch turned on. Schedule it
@@ -465,11 +469,14 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         list_instagram_media proves nothing: stories are never listed, trial reels may not be, and
         the snapshot can be an hour old or more. It returns the post to draft, to be scheduled again
         on purpose.
+        - too_soon: the last attempt ended less than five minutes ago and may still go live. The
+          human must check the account after allowed_from; an earlier look does not count.
 
         published: you may settle it yourself only when all of this is true:
         - list_instagram_media has a fetched_at later than the attempt's started_at (in get_post).
           With several attempts, take the first one that has the last one's container_ref: the
-          service may have tried that container twice, and the live post can be from the first try.
+          service may have tried that container twice, and the live post can be from the first try,
+          even if that attempt says not_published.
         - It has exactly one media with a timestamp after that started_at and the post's
           product_type and media_type (image: FEED and IMAGE; carousel: FEED and CAROUSEL_ALBUM;
           reel: REELS and VIDEO).
@@ -517,11 +524,11 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         """The account's newest feed posts and reels (up to 25), newest first: id (the media id for
         resolve_post and for a rule's media_ref), product_type, media_type, permalink and timestamp.
         A snapshot from the worker's last listing, not a live call: check fetched_at (null if never
-        listed). It is refreshed by the hourly statistics sweep (and when the worker finds a
-        published container, in which case it settles the post itself), so it can be up to an hour
-        old, or older while the sweep fails. Stories are never listed, and Meta does not document
-        whether a trial reel is before it is shared with followers: absence from here never proves
-        that a post was not published. No paging: it is the whole snapshot."""
+        listed). It is refreshed by the hourly statistics sweep and each time the worker looks for a
+        feed post or reel in outcome_unknown, or published without its id, so it can be up to an
+        hour old, or older while the sweep fails. Stories are never listed, and Meta does not
+        document whether a trial reel is before it is shared with followers: absence from here never
+        proves that a post was not published. No paging: it is the whole snapshot."""
         return call("GET", "/v1/instagram-media")
 
     # account
@@ -596,7 +603,7 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
 
         On: the service stops writing to the network for that account (no publishing, no replies);
         scheduled posts stay scheduled and replies due meanwhile are skipped for good. Off: due
-        posts publish, an outcome_unknown post under two hours late may get its one retry, and
+        posts publish, an outcome_unknown post may get its one retry (see get_post), and
         active rules answer again on the real account, unless the service runs in simulation. Posts
         past their grace window fail as missed_schedule, and a post whose containers were being made
         when it turned on fails with failure kill_switch; both must be scheduled again.

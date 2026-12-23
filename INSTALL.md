@@ -571,10 +571,11 @@ Meta.
 ## When a post does not go out on time
 
 - **Late.** The worker does one thing at a time, so a long video can hold back the next posts. One
-  that was only waiting its turn goes out up to two hours late. One whose time passed more than
-  `JORGEX_SOCIAL_PUBLISH_GRACE_MINUTES` (30) ago with the worker down, the kill switch on or the
-  credential unreadable is not published: it fails as `missed_schedule`, as does anything over two
-  hours late.
+  that was only waiting its turn goes out up to two hours late, or up to
+  `JORGEX_SOCIAL_PUBLISH_GRACE_MINUTES` (30) if you set that longer. One whose time passed more than
+  those grace minutes ago with the worker down, the kill switch on or the credential unreadable is
+  not published: it fails as `missed_schedule`, as does anything past the limit, even if its media
+  were being prepared.
 - **Passing errors.** Before the publish call nothing can be live, so a timeout or a temporary error
   from Instagram is tried again within the same attempt.
 - **Failed.** While an account has `failed` posts its incident `publish_failed` stays open, with
@@ -583,11 +584,17 @@ Meta.
   long ago open it too.
 - **`outcome_unknown`.** Instagram can answer the publish call with an error and publish anyway. The
   service then looks for the post in the account's listing, and after five minutes publishes the
-  same container again, once, if the switch is off and the post is not over two hours late. If
-  nothing proves the outcome the post stays `outcome_unknown`, never `failed`, and after an hour the
-  incident `publish_unresolved` opens. Look at the account in the Instagram app before settling it
-  with `POST /v1/posts/{id}/resolve`: `not_published` on a post that is live leads to publishing it
-  twice.
+  same container again, once, if Instagram still has it ready, the switch is off, the post is within
+  the limit above and the 50 posts a day leave room. That first attempt then reads `not_published`,
+  which only means it was tried again. If the listing has something that could be the post but also
+  another one alike (the same type and caption), nothing is published again. Without proof the post
+  stays `outcome_unknown` and after an hour the incident `publish_unresolved` opens. Look at the
+  account in the Instagram app before settling it with `POST /v1/posts/{id}/resolve`:
+  `not_published` on a post that is live leads to publishing it twice. That answer is refused with
+  `too_soon` until five minutes after the last attempt; look again after the time it gives.
+- **Published without its id.** Instagram can confirm a post without saying which media it is. It is
+  marked `published` at once, and its id, link and rules are filled in if it shows in the listing,
+  with nothing else it could be, in the next 15 minutes. Stories are never listed.
 
 ## Preparing a post and its rule together
 

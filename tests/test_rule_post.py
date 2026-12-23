@@ -407,6 +407,26 @@ def test_a_post_published_with_no_media_id_leaves_the_rule_waiting(
     assert "rule.bound_to_post" not in actions
 
 
+def test_a_rule_is_bound_when_the_id_of_its_post_shows_up_later(
+    client, headers, ig, sessions, clock, publisher
+):
+    post_id = make_post(client, headers)
+    rule = make_rule(client, headers, post_id=post_id)
+    client.post(f"/v1/posts/{post_id}/publish-now", json={}, headers=headers)
+    ig.fail_next("publish", Unavailable("502"), after=True)
+    listing = ig.list_media
+    ig.list_media = lambda max_items=None: []
+    publisher(sessions)
+    assert get_rule(client, headers, rule["id"])["waiting_for_post"] is True
+
+    ig.list_media = listing
+    clock.advance(minutes=2)
+    publisher(sessions)
+
+    [live] = ig.list_media()
+    assert get_rule(client, headers, rule["id"])["media_ref"] == live.id
+
+
 # Closing the gap by reading again
 
 

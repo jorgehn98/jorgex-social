@@ -15,7 +15,7 @@ from collections.abc import Callable, Sequence
 
 from sqlalchemy.orm import sessionmaker
 
-from jorgex_social.account.connection import mark_unreadable
+from jorgex_social.account.connection import mark_unreadable, watch_posts
 from jorgex_social.account.models import Connection
 from jorgex_social.clock import Clock
 from jorgex_social.instagram.errors import CredentialUnavailable
@@ -109,7 +109,9 @@ class AccountTasks:
         A credential that cannot be read is recorded as the connection check would record it, so
         the operator sees the account in `GET /v1/account` and its incident instead of only a log
         line. The traceback is logged once per account; later passes log the exception's type
-        alone, since the type and the account are what says whether something changed."""
+        alone, since the type and the account are what says whether something changed.
+
+        Its posts are watched here too, since no connection check runs to do it."""
         if isinstance(exc, CredentialUnavailable):
             try:
                 mark_unreadable(sessions, account.id, self._clock.now())
@@ -117,6 +119,12 @@ class AccountTasks:
                 log.exception(
                     "could not record an unreadable account", extra={"account_id": account.id}
                 )
+        try:
+            watch_posts(sessions, account.id, self._clock.now())
+        except Exception:
+            log.exception(
+                "could not watch the posts of an account", extra={"account_id": account.id}
+            )
         if account.id in self._reported:
             log.error(
                 "could not start the tasks of an account",

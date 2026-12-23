@@ -407,8 +407,9 @@ def test_the_worker_hands_the_opt_out_words_to_the_reply_task(settings, monkeypa
 
 
 def test_the_publish_task_knows_since_when_its_account_was_not_worked_on(settings, monkeypatch):
-    """The worker's start, however long the pass before it takes; or the last time its client could
-    not be built, since its posts were held by the credential and not by a busy worker."""
+    """The worker's start, however long the pass before it takes; or the previous pass, when the
+    account was not connected yet or its client could not be built: its posts were held by that and
+    not by a busy worker."""
     started = []
 
     class Recording(PublishTask):
@@ -427,6 +428,16 @@ def test_the_publish_task_knows_since_when_its_account_was_not_worked_on(setting
     accounts(sessions)
     assert started == [START]
 
+    clock.advance(minutes=1)
+    accounts(sessions)
+    previous = clock.now()
+    with sessions() as session, session.begin():
+        session.add(Connection(network="simulation", external_account_id="2", username="late"))
+    clock.advance(seconds=10)
+    accounts(sessions)
+    assert started == [START, previous]
+    started.clear()
+
     _, accounts = worker_tasks(settings, clock, sessions, None)
 
     def unreadable(self, connection):
@@ -439,7 +450,7 @@ def test_the_publish_task_knows_since_when_its_account_was_not_worked_on(setting
         failed_at = clock.now()
     clock.advance(seconds=10)
     accounts(sessions)
-    assert started == [START, failed_at]
+    assert started == [failed_at] * 2
 
 
 def test_the_worker_only_builds_tasks_for_connected_accounts_in_real_mode(settings, monkeypatch):

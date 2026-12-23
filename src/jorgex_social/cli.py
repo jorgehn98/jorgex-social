@@ -6,7 +6,7 @@ import logging
 import signal
 import sys
 import threading
-from datetime import datetime, timedelta
+from datetime import timedelta
 from importlib import resources
 
 import uvicorn
@@ -281,21 +281,20 @@ def worker_tasks(
     network = network_for(settings)
     public_url = settings.public_url or (SIMULATED_PUBLIC_URL if settings.simulation else None)
     clients = Clients(settings, clock, key)
-    started_at = clock.now()
-    # When each account's tasks were last tried: while its client cannot be built its posts wait as
-    # they do with an unreadable credential, and that is not the worker being busy.
-    tried_at: dict[str, datetime] = {}
+    # When the previous pass and this one started, or the worker before the first. An account that
+    # joins later, or whose client could not be built, was not waiting for a busy worker until then.
+    previous_pass = this_pass = clock.now()
 
     def accounts(sessions: sessionmaker) -> list[Connection]:
         """In simulation every row of the network is a fake account, connected or not yet; in real
         mode only the connections that have an account, so the row a first write created before
-        `connect-instagram` is not worked on."""
+        `connect-instagram` is not worked on. Called once, at the start of each pass."""
+        nonlocal previous_pass, this_pass
+        previous_pass, this_pass = this_pass, clock.now()
         with sessions() as session:
             return scope.accounts_of(session, network, connected_only=not settings.simulation)
 
     def tasks_for(account: Connection) -> list[worker.Task]:
-        since = tried_at.get(account.id, started_at)
-        tried_at[account.id] = clock.now()
         instagram = clients(account)
         return [
             PublishTask(
@@ -305,7 +304,7 @@ def worker_tasks(
                 public_url,
                 account_id=account.id,
                 grace=timedelta(minutes=settings.publish_grace_minutes),
-                started_at=since,
+                started_at=previous_pass,
             ),
             SnapshotTask(instagram, clock, account_id=account.id),
             ConnectionTask(instagram, clock, key, account_id=account.id),

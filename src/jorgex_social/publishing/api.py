@@ -24,6 +24,7 @@ from jorgex_social.publishing import catalog
 from jorgex_social.publishing import media as storage
 from jorgex_social.publishing.catalog import Check, Issue
 from jorgex_social.publishing.models import (
+    PUBLISH_RETRY_AFTER,
     AttemptResult,
     Media,
     Post,
@@ -524,8 +525,9 @@ def schedule_post(
     post_id: str, body: ScheduleIn, request: Request, session: SessionDep, account: Account
 ):
     """Publish at `scheduled_for` (ISO 8601 with offset). Rescheduling a scheduled or failed post
-    is allowed. It goes out late, up to two hours, when the worker was busy; past that, or past the
-    grace window with the worker down or the kill switch on, it fails as `missed_schedule`."""
+    is allowed. It goes out late, up to two hours (or the grace window, if longer), when the worker
+    was busy; past that, or past the grace window with the worker down or the kill switch on, it
+    fails as `missed_schedule`."""
     if body.scheduled_for < request.app.state.clock.now():
         raise _error(422, "in_the_past", "scheduled_for is in the past; give a future time.")
     post = _post(session, account, post_id)
@@ -627,13 +629,23 @@ def resolve_post(
     post_id: str, body: ResolveIn, request: Request, session: SessionDep, account: Account
 ):
     """Settle a post whose outcome the service could not determine, after checking the account.
-    `not_published` returns it to draft, to be scheduled again on purpose."""
+    `not_published` returns it to draft, to be scheduled again on purpose. It is refused with
+    `too_soon` until five minutes after the last attempt ended: check the account after
+    `allowed_from`, since what was seen before can be older than the post."""
     post = _post(session, account, post_id)
     _require_status(post, {PostStatus.OUTCOME_UNKNOWN}, "resolve")
     now = request.app.state.clock.now()
     if body.outcome == "not_published":
         if body.media_ref:
             raise _error(422, "invalid_value", "media_ref only goes with published.")
+        allowed_from = post.attempts[-1].ended_at + PUBLISH_RETRY_AFTER
+        if now < allowed_from:
+            raise _error(
+                409,
+                "too_soon",
+                "The last attempt may still go live. Check the account after allowed_from.",
+                allowed_from=_iso(allowed_from),
+            )
         post.status = PostStatus.DRAFT
         post.scheduled_for = None
     else:
