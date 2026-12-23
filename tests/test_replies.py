@@ -135,14 +135,9 @@ def count(sessions, model):
         ({"keywords": ["info"], "match": "exact"}, "info please", False),
         ({"keywords": ["precio"], "exclude": ["gratis"]}, "precio gratis?", False),
         ({"keywords": ["precio", "price"]}, "price?", True),
-        # A variation selector or an invisible character changes nothing.
-        ({"keywords": ["❤\ufe0f"]}, "❤", True),
-        ({"keywords": ["info"], "match": "exact"}, "in\u200bfo\u200e", True),
-        # Stored before such keywords were refused: nothing to compare, so they match nothing.
-        ({"keywords": ["\u200b"]}, "hello !", False),
-        ({"keywords": ["\ufe0f"], "match": "contains"}, "hello", False),
-        ({"keywords": ["\u200b"], "match": "exact"}, "", False),
-        ({"keywords": ["info"], "exclude": ["\u200b"], "match": "contains"}, "info", True),
+        # A zero-width non-joiner separates the parts of a word, as in Persian.
+        ({"keywords": ["قیمت"]}, "قیمت\u200cها", True),
+        ({"keywords": ["ها"], "exclude": ["قیمت"]}, "قیمت\u200cها", False),
     ],
 )
 def test_matching(content, text, expected):
@@ -216,11 +211,6 @@ def test_first_match_follows_priority_media_and_activation():
                 "channel": "comment",
                 "content": {"keywords": ["x"], "exclude": ["\u0301"], "public_replies": ["a"]},
             },
-            "letters",
-        ),
-        # Only an invisible character.
-        (
-            {"channel": "comment", "content": {"keywords": ["\u200b"], "public_replies": ["a"]}},
             "letters",
         ),
     ],
@@ -1622,6 +1612,7 @@ def conversations(client, headers):
         "stop ❤\ufe0f",
         "baja \U0001f926\u200d♀\ufe0f",
         "stop\u200e",
+        "stop #\ufe0f\u20e3",
     ],
 )
 def test_an_opt_out_word_pauses_for_good_and_sends_nothing(
@@ -1884,6 +1875,7 @@ def test_warnings_come_with_every_answer_and_block_nothing(client, headers):
         ("❤\ufe0f baja", "baja"),
         ("stop \U0001f926\u200d♀\ufe0f", "stop"),
         ("\u200estop\u200b", "stop"),
+        ("stop #\ufe0f\u20e3", "stop"),
         ("stop it ❤\ufe0f", "stop it"),
         ("stop it", "stop it"),
         ("stop it.", "stop it"),

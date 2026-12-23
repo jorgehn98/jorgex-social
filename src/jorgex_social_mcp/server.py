@@ -60,7 +60,7 @@ RuleContent = Annotated[
         "private reply to a comment, or the answer to a message): lists of variants, one picked "
         "at random. public_replies needs at least 5 variants and private_replies at least 3, "
         "that differ in more than case, accents or spacing, or none at all. Matching ignores "
-        "case, accents and invisible characters. The API validates it and says what is wrong."
+        "case and accents. The API validates it and says what is wrong."
     ),
 ]
 ConversationId = Annotated[
@@ -875,8 +875,9 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         to their comments are too, but only when Instagram uses the same id for a comment's author
         and a message's sender: seen matching in one test, not documented by Meta. With the webhook
         configured, a conversation also pauses for a while on its own when the account answers it by
-        hand, but only if list_conversations already has that person: writing first to someone who
-        has not written pauses nothing, and a rule can still answer them. A conversation paused for
+        hand, but only if list_conversations already has that person and no automatic reply went
+        to them in the last two minutes: writing first to someone who has not written pauses
+        nothing, and a rule can still answer them. A conversation paused for
         good, as an opt-out is, refuses until with invalid_state: only resume_conversation ends
         it."""
         body = {"until": until, "forever": forever}
