@@ -824,6 +824,8 @@ class PublishTask:
             if m.id not in taken
             and (m.product_type, m.media_type) == LISTED_AS[pending.type]
             and m.timestamp >= pending.window.start - DOUBT_SLACK
+            # Once confirmed, what came later cannot be it. Until then, it may be the same piece.
+            and not (pending.published and m.timestamp > pending.window.end)
         ]
         proven = (
             len(doubts) == 1
