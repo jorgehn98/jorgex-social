@@ -256,7 +256,12 @@ def list_incidents(
     Only this account's, and never the installation's own: `sign_in_password_accepted` means
     sign-ins with the right password kept failing on the code, so the password may have leaked,
     and it belongs to the operator, who sees it in the web interface. If it was not them, they
-    change the password (`set-password`), which is what closes it; signing in does not."""
+    change the password (`set-password`), which is what closes it; signing in does not.
+
+    `publish_failed` lists in its detail the account's failed posts and closes once each one is
+    scheduled again or deleted; a new failure clears its acknowledgement. `publish_unresolved` lists
+    the posts whose outcome has been unknown for over an hour, counted from the first doubtful
+    attempt: they may be live, so a person checks the account before they are resolved."""
     return incidents_page(
         session,
         account.id,

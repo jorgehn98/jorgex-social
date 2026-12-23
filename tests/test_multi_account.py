@@ -18,7 +18,12 @@ from jorgex_social.account.models import ChannelIncident, Connection
 from jorgex_social.api import create_app
 from jorgex_social.clock import ManualClock
 from jorgex_social.instagram import Clients
-from jorgex_social.instagram.errors import AccountRestricted, CredentialUnavailable
+from jorgex_social.instagram.errors import (
+    AccountRestricted,
+    CredentialUnavailable,
+    Refused,
+    Unavailable,
+)
 from jorgex_social.instagram.fake import FakeInstagram
 from jorgex_social.instagram.types import ContainerKind, ContainerRequest
 from jorgex_social.publishing.models import Post
@@ -89,15 +94,20 @@ def headers_for(sessions, account_id, **grants) -> dict:
     return {"Authorization": f"Bearer {secret}"}
 
 
-def due_post(client, headers, caption="A post") -> str:
-    """A post the worker finds due now, made through the API as any client would."""
+def due_post(client, headers, caption="A post", when=None) -> str:
+    """A post the worker finds due now (or at `when`), made through the API as any client would."""
     media = client.post(
         "/v1/media", content=JPEG, headers={**headers, "Content-Type": "image/jpeg"}
     ).json()["id"]
     post = client.post(
         "/v1/posts", json={"type": "image", "caption": caption, "items": [media]}, headers=headers
     ).json()["id"]
-    assert client.post(f"/v1/posts/{post}/publish-now", json={}, headers=headers).status_code == 200
+    if when is None:
+        response = client.post(f"/v1/posts/{post}/publish-now", json={}, headers=headers)
+    else:
+        body = {"scheduled_for": when.isoformat()}
+        response = client.post(f"/v1/posts/{post}/schedule", json=body, headers=headers)
+    assert response.status_code == 200, response.text
     return post
 
 
@@ -126,6 +136,7 @@ def publish_task(clock, settings, fakes, connection) -> PublishTask:
         settings.media_dir,
         PUBLIC,
         account_id=connection.id,
+        started_at=START,
         sleep=lambda seconds: clock.advance(seconds=seconds),
     )
 
@@ -290,6 +301,131 @@ def test_an_account_whose_client_cannot_be_built_is_reported_as_unreadable(
     assert rows_by_account(sessions)[accounts[FIRST]].status == "ok"
     assert (accounts[FIRST], "credential_unreadable") not in incidents(sessions)
     assert post_status(sessions, first_post) == "published"
+
+
+@pytest.mark.parametrize("first_pass", [True, False])
+def test_a_long_pass_of_one_account_loses_no_post(
+    client, sessions, settings, clock, accounts, fakes, first_pass
+):
+    """The worker was busy, not down: what came due meanwhile, on either account, goes out late."""
+    runner = account_tasks(clock, settings, fakes)
+    if not first_pass:
+        runner(sessions)
+    first = headers_for(sessions, accounts[FIRST])
+    second = headers_for(sessions, accounts[SECOND])
+    slow = due_post(client, first, "Slow")
+    soon = START + timedelta(minutes=5)
+    waiting = [due_post(client, first, "Own", soon), due_post(client, second, "Other", soon)]
+    original = fakes[FIRST].create_container
+
+    def slow_once(request):
+        fakes[FIRST].create_container = original
+        clock.advance(minutes=50)
+        return original(request)
+
+    fakes[FIRST].create_container = slow_once
+    runner(sessions)
+    runner(sessions)
+
+    assert [post_status(sessions, p) for p in (slow, *waiting)] == ["published"] * 3
+
+
+def test_a_switch_turned_off_while_the_worker_was_busy_keeps_the_grace(
+    client, sessions, settings, clock, accounts, fakes
+):
+    """The switch held the posts, not the other account that kept the worker busy."""
+    runner = account_tasks(clock, settings, fakes)
+    first = headers_for(sessions, accounts[FIRST])
+    second = headers_for(sessions, accounts[SECOND])
+
+    def switch(on):
+        with sessions() as session, session.begin():
+            account = session.get_one(Connection, accounts[SECOND])
+            kill_switch.set_state(session, account, on, clock.now())
+
+    switch(True)
+    held = due_post(client, second, "Held", START + timedelta(minutes=5))
+    recent = due_post(client, second, "Recent", START + timedelta(minutes=20))
+    runner(sessions)
+    due_post(client, first, "Slow")
+    original = fakes[FIRST].create_container
+
+    def slow(request):
+        clock.advance(minutes=45)
+        switch(False)
+        clock.advance(minutes=5)
+        return original(request)
+
+    fakes[FIRST].create_container = slow
+    runner(sessions)
+
+    with sessions() as session:
+        failed = session.get_one(Post, held)
+    assert (failed.status, failed.failure) == ("failed", "missed_schedule")
+    assert post_status(sessions, recent) == "published"
+
+
+def test_posts_are_watched_although_the_client_cannot_be_built(
+    client, sessions, settings, clock, accounts, fakes
+):
+    headers = headers_for(sessions, accounts[FIRST])
+    failed, unknown = due_post(client, headers, "One"), due_post(client, headers, "Two")
+    fakes[FIRST].fail_next("create_container", Refused("bad", code=100))
+    fakes[FIRST].fail_next("publish", Unavailable("lost"))
+    with sessions() as session:
+        connection = session.get_one(Connection, accounts[FIRST])
+    publish_task(clock, settings, fakes, connection).publish_due(sessions)
+    assert (post_status(sessions, failed), post_status(sessions, unknown)) == (
+        "failed",
+        "outcome_unknown",
+    )
+    clock.advance(hours=2)
+
+    def unreadable(connection):
+        raise CredentialUnavailable("the stored credential does not decrypt")
+
+    runner = AccountTasks(accounts_of_simulation, unreadable, clock)
+    runner(sessions)
+
+    def of_posts():
+        return {kind for account, kind in incidents(sessions) if kind.startswith("publish_")}
+
+    assert of_posts() == {"publish_failed", "publish_unresolved"}
+
+    assert client.delete(f"/v1/posts/{failed}", headers=headers).status_code == 200
+    runner(sessions)
+    assert of_posts() == {"publish_unresolved"}
+
+
+def test_an_unknown_outcome_is_only_asked_about_with_its_own_account(
+    client, sessions, settings, clock, accounts, fakes
+):
+    post = due_post(client, headers_for(sessions, accounts[FIRST]))
+    fakes[FIRST].fail_next("publish", Unavailable("lost"))
+    with sessions() as session:
+        first = session.get_one(Connection, accounts[FIRST])
+        second = session.get_one(Connection, accounts[SECOND])
+    publish_task(clock, settings, fakes, first).publish_due(sessions)
+    asked = []
+    fakes[SECOND].list_media = lambda max_items=None: asked.append("list") or []
+    fakes[SECOND].container_status = lambda container: asked.append("status")
+
+    publish_task(clock, settings, fakes, second)(sessions)
+
+    assert asked == []
+    assert post_status(sessions, post) == "outcome_unknown"
+
+
+def test_failed_posts_open_an_incident_on_their_own_account(
+    client, sessions, settings, clock, accounts, fakes
+):
+    due_post(client, headers_for(sessions, accounts[FIRST]))
+    due_post(client, headers_for(sessions, accounts[SECOND]))
+    fakes[FIRST].fail_next("create_container", Refused("bad", code=100))
+
+    account_tasks(clock, settings, fakes)(sessions)
+
+    assert incidents(sessions) == [(accounts[FIRST], "publish_failed")]
 
 
 def test_a_new_account_is_picked_up_on_a_later_pass_without_a_restart(

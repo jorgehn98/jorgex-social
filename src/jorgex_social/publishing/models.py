@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 
 from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint
@@ -49,6 +49,12 @@ class PostStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+# How long after its last attempt a post can still show up. Nobody can settle it as not published
+# before, since what they saw could be older than the post, and for as long the id of one published
+# without it is looked for.
+LISTING_WAIT = timedelta(minutes=15)
+
+
 class AttemptResult(StrEnum):
     IN_PROGRESS = "in_progress"
     OK = "ok"
@@ -59,6 +65,8 @@ class AttemptResult(StrEnum):
 
 class Resolution(StrEnum):
     PUBLISHED = "published"
+    # On an attempt followed by another with the same container it proves nothing: only that the
+    # container was tried again.
     NOT_PUBLISHED = "not_published"
     MANUAL = "manual"
 

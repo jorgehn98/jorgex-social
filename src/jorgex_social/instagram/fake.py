@@ -5,7 +5,7 @@ from typing import Any
 
 from jorgex_social.clock import Clock
 from jorgex_social.instagram.client import check_insights_window
-from jorgex_social.instagram.errors import AuthError, InstagramError, Refused
+from jorgex_social.instagram.errors import AuthError, InstagramError, Refused, Unavailable
 from jorgex_social.instagram.types import (
     Account,
     Comment,
@@ -57,6 +57,7 @@ class _Container:
     ready_at: datetime
     error: bool = False
     media_id: str | None = None
+    lands_at: datetime | None = None  # media_publish lost its answer; it goes live then
 
 
 @dataclass
@@ -86,6 +87,9 @@ class FakeInstagram:
 
     Video containers take `video_processing` to become FINISHED; images are ready at once.
     `fail_next` injects errors, including the ones that leave a write's outcome unknown.
+    `live_reads_finished` keeps the container of a live post reading FINISHED, and
+    `lose_next_publish` makes the next media_publish time out and go live later: both reported by
+    users of the real API, neither documented by Meta.
     `add_comment` and `add_message` inject synthetic third-party activity; `sent` records every
     reply and message the account sends, as (operation, target, text).
 
@@ -116,6 +120,8 @@ class FakeInstagram:
         self.credential_issued_at = credential_issued_at
         self.credential_lifetime = credential_lifetime
         self.revoked = False
+        self.live_reads_finished = False
+        self._next_publish_lands_in: timedelta | None = None
         self._renewals = count(1)
         self._ids = count(17_000_000_000_000_001)
         self._containers: dict[str, _Container] = {}
@@ -131,6 +137,16 @@ class FakeInstagram:
         if operation not in Instagram.__dict__:
             raise ValueError(f"unknown operation {operation!r}")
         self._failures.setdefault(operation, []).append(_Failure(error, after))
+
+    def lose_next_publish(self, *, lands_in: timedelta) -> None:
+        self._next_publish_lands_in = lands_in
+
+    def _land(self) -> None:
+        """What was due to go live by now is live."""
+        for container in self._containers.values():
+            if container.lands_at is not None and container.lands_at <= self.clock.now():
+                at, container.lands_at = container.lands_at, None
+                self._go_live(container, at)
 
     def revoke(self) -> None:
         self.revoked = True
@@ -179,6 +195,7 @@ class FakeInstagram:
         return queue.pop(0) if queue else None
 
     def _run(self, operation: str, action):
+        self._land()
         failure = self._failure(operation)
         if failure and not failure.after:
             raise failure.error
@@ -257,7 +274,7 @@ class FakeInstagram:
 
     def _status(self, container: _Container) -> ContainerStatus:
         now = self.clock.now()
-        if container.media_id:
+        if container.media_id and not self.live_reads_finished:
             return ContainerStatus.PUBLISHED
         if container.error:
             return ContainerStatus.ERROR
@@ -275,8 +292,19 @@ class FakeInstagram:
         status = self._status(container)
         if status != ContainerStatus.FINISHED or container.request.is_carousel_item:
             raise Refused(f"container {container_id} cannot be published ({status})", code=9007)
+        if container.media_id:
+            raise Refused(f"container {container_id} is already live", code=24, subcode=2207006)
+        if container.lands_at is not None:
+            raise Refused(f"container {container_id} is being published", code=9007)
         if self._published_in_window() >= self.quota_total:
             raise Refused("publishing quota reached", code=9)
+        if self._next_publish_lands_in is not None:
+            container.lands_at = self.clock.now() + self._next_publish_lands_in
+            self._next_publish_lands_in = None
+            raise Unavailable("the answer to media_publish was lost")
+        return self._go_live(container, self.clock.now())
+
+    def _go_live(self, container: _Container, at: datetime) -> str:
         kind = container.request.kind
         media_id = self._new_id()
         container.media_id = media_id
@@ -288,7 +316,7 @@ class FakeInstagram:
                     kind, "VIDEO" if container.request.is_video else "IMAGE"
                 ),
                 permalink=f"https://example.invalid/media/{media_id}",
-                timestamp=self.clock.now(),
+                timestamp=at,
                 caption=container.request.caption,
             ),
             kind,

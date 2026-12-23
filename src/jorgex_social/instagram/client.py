@@ -73,6 +73,12 @@ ACCOUNT_RESTRICTED = {
     (25, 2207050),  # account inactive, checkpointed or restricted
 }
 AUTH_ERROR_CODE = 190
+# Meta's own faults, whatever the HTTP status: the write may have happened anyway. The exception is
+# a clear refusal that shares the code.
+SERVER_FAULT_CODES = {-1, 1, 2}
+NOT_SERVER_FAULTS = {(1, 2207057)}
+# Refusals Meta's error reference says to try again, whether or not it sets is_transient.
+TRANSIENT = {(24, 2207008), (-2, 2207003)}
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -124,7 +130,10 @@ def _error(status: int, raw: bytes) -> Exception:
         return AccountRestricted(message, code=code, subcode=subcode)
     if status == 429 or code in RATE_LIMIT_CODES:
         return RateLimited(message, code=code, subcode=subcode, transient=True)
-    return Refused(message, code=code, subcode=subcode, transient=bool(error.get("is_transient")))
+    if code in SERVER_FAULT_CODES and (code, subcode) not in NOT_SERVER_FAULTS:
+        return Unavailable(message, code=code, subcode=subcode)
+    transient = bool(error.get("is_transient")) or (code, subcode) in TRANSIENT
+    return Refused(message, code=code, subcode=subcode, transient=transient)
 
 
 MAX_INSIGHTS_WINDOW = timedelta(days=30)
@@ -406,6 +415,10 @@ class InstagramClient:
             raise Unavailable("Instagram token refresh: connection error") from None
         if status >= 400:
             error = _error(status, raw)
+            if status < 500 and isinstance(error, Unavailable):
+                # A server fault leaves a write in doubt; here nothing was written, and `connect`
+                # accepts a token Meta refuses to renew because it is under 24 hours old.
+                error = Refused(str(error), code=error.code, subcode=error.subcode)
             error.args = (str(error).replace(token, "[redacted]"),)
             raise error
         try:

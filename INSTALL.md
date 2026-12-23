@@ -568,6 +568,36 @@ to that person's comments, but only when Instagram uses the same id for a commen
 message's sender: seen matching in one test on an account with Instagram login, not documented by
 Meta.
 
+## When a post does not go out on time
+
+- **Late.** The worker does one thing at a time, so a long video can hold back the next posts. One
+  that was only waiting its turn goes out up to two hours late, or up to
+  `JORGEX_SOCIAL_PUBLISH_GRACE_MINUTES` (30) if you set that longer. One whose time passed more than
+  those grace minutes ago with the worker down, the kill switch on or the credential unreadable is
+  not published: it fails as `missed_schedule`, as does anything past the limit, even if its media
+  were being prepared.
+- **Passing errors.** Before the publish call nothing can be live, so a timeout or a temporary error
+  from Instagram is tried again within the same attempt.
+- **Failed.** While an account has `failed` posts its incident `publish_failed` stays open, with
+  their ids. Schedule each one again or delete it and the incident closes on the worker's next pass.
+  A new failure clears the acknowledgement of an open incident. After an upgrade, posts that failed
+  long ago open it too.
+- **`outcome_unknown`.** Instagram can answer the publish call with an error and publish anyway. The
+  service then looks for the post in the account's listing, and after five minutes publishes the
+  same container again, once, if Instagram still has it ready, the switch is off, the post is within
+  the limit above and the 50 posts a day leave room. That first attempt then reads `not_published`,
+  which only means it was tried again. Anything of the same type in the listing since that attempt
+  that is no other post's stops the retry, whatever its caption: it may be this post, or the same
+  piece published by hand. It is taken for the post only when it is the only one, with the same
+  caption, at the time of the attempt and with no other post alike in doubt. Without proof the post
+  stays `outcome_unknown` and after an hour the incident `publish_unresolved` opens. Look at the
+  account in the Instagram app before settling it with `POST /v1/posts/{id}/resolve`:
+  `not_published` on a post that is live leads to publishing it twice. That answer is refused with
+  `too_soon` until 15 minutes after the last attempt; look again after the time it gives.
+- **Published without its id.** Instagram can confirm a post without saying which media it is. It is
+  marked `published` at once, and its id, link and rules are filled in if it shows in the listing,
+  with nothing else it could be, in the next 15 minutes. Stories are never listed.
+
 ## Preparing a post and its rule together
 
 A rule can be ready before its post has a media id, so a scheduled post needs nobody watching it:
@@ -734,7 +764,7 @@ the account if the numbers do not fit.
 Compose stops the old worker before it replaces `api`, so the new version migrates with no worker
 running, and starts the new worker once `api` is healthy again. On stop, the worker finishes the
 publication in progress before exiting, so an upgrade or `docker compose down` can take up to
-15 minutes while one is running.
+20 minutes while one is running.
 
 To roll back, check out the previous version and run the same command; if its migrations are
 incompatible with the newer database, restore the backup as well. You are responsible for keeping

@@ -27,7 +27,7 @@ from jorgex_social.instagram.errors import (
 from jorgex_social.instagram.fake import FakeInstagram
 from jorgex_social.instagram.types import Account, Instagram, PublishingLimit
 from jorgex_social.oauth.models import OAuthGrant
-from jorgex_social.publishing.models import AttemptResult, Post, PostStatus, PublishAttempt
+from jorgex_social.publishing.models import Post, PostStatus
 
 log = logging.getLogger(__name__)
 
@@ -191,10 +191,37 @@ def mark_unreadable(sessions: sessionmaker, account_id: str, now: datetime) -> N
         incidents.sync(session, account_id, IncidentType.CREDENTIAL_UNREADABLE, True, now)
 
 
+def watch_posts(sessions: sessionmaker, account_id: str, now: datetime) -> None:
+    """Keeps an account's two publishing incidents in step with its posts: the failed ones, which do
+    not go out until someone schedules them again, and the ones whose outcome has been unknown for
+    over an hour, which need a human. It only reads the database, so it also runs for an account
+    whose client cannot be built."""
+    with sessions() as session, session.begin():
+        if session.get(Connection, account_id) is None:
+            return  # the account is gone: there is no account's incident to open
+        of_account = select(Post).where(Post.account_id == account_id).order_by(Post.id)
+        failed = session.scalars(of_account.where(Post.status == PostStatus.FAILED)).all()
+        unknown = session.scalars(of_account.where(Post.status == PostStatus.OUTCOME_UNKNOWN)).all()
+        unresolved = [p for p in unknown if _in_doubt_since(p) <= now - UNRESOLVED_AFTER]
+        for type_, posts in (
+            (IncidentType.PUBLISH_FAILED, failed),
+            (IncidentType.PUBLISH_UNRESOLVED, unresolved),
+        ):
+            detail = {"post_ids": [p.id for p in posts]}
+            incidents.sync(session, account_id, type_, bool(posts), now, detail)
+
+
+def _in_doubt_since(post: Post) -> datetime:
+    """The end of the first attempt with the last one's container: trying it again settles
+    nothing."""
+    last = post.attempts[-1]
+    return next(a.ended_at for a in post.attempts if a.container_ref == last.container_ref)
+
+
 class ConnectionTask:
     """Worker task: checks one account's connection at most once an hour (renewing the credential
-    when due) and keeps that account's incidents in step with what it finds. Watching for publish
-    outcomes left unresolved needs no network, so it runs on every pass.
+    when due) and keeps that account's incidents in step with what it finds. Watching for failed
+    posts and publish outcomes left unresolved needs no network, so it runs on every pass.
 
     One task per account: the error counter and the time of the last check are the account's, and
     a failure here reaches neither another account nor the loop (worker.AccountTasks)."""
@@ -220,7 +247,7 @@ class ConnectionTask:
 
     def __call__(self, sessions: sessionmaker) -> None:
         now = self.clock.now()
-        self.watch_unresolved(sessions, now)
+        watch_posts(sessions, self.account_id, now)
         if self._last_check and now - self._last_check < CHECK_EVERY:
             return
         self._last_check = now
@@ -348,30 +375,3 @@ class ConnectionTask:
             )
         log.info("credential renewed", extra={"expires_at": now + renewal.expires_in})
         return True
-
-    def watch_unresolved(self, sessions: sessionmaker, now: datetime) -> None:
-        """Posts whose outcome the resolver has not settled for over an hour need a human."""
-        with sessions() as session, session.begin():
-            if session.get(Connection, self.account_id) is None:
-                return  # the account is gone: there is no account's incident to open
-            post_ids = session.scalars(
-                select(Post.id)
-                .join(PublishAttempt)
-                .where(
-                    Post.account_id == self.account_id,
-                    Post.status == PostStatus.OUTCOME_UNKNOWN,
-                    PublishAttempt.result == AttemptResult.UNKNOWN,
-                    PublishAttempt.resolved_at.is_(None),
-                    PublishAttempt.ended_at <= now - UNRESOLVED_AFTER,
-                )
-                .distinct()
-                .order_by(Post.id)
-            ).all()
-            incidents.sync(
-                session,
-                self.account_id,
-                IncidentType.PUBLISH_UNRESOLVED,
-                bool(post_ids),
-                now,
-                {"post_ids": list(post_ids)},
-            )

@@ -38,6 +38,8 @@ class IncidentType(StrEnum):
     CREDENTIAL_UNREADABLE = "credential_unreadable"
     PERSISTENT_API_ERROR = "persistent_api_error"
     PUBLISH_UNRESOLVED = "publish_unresolved"
+    # The account has failed posts. Closes once all are scheduled again or deleted.
+    PUBLISH_FAILED = "publish_failed"
     # The webhook is configured, polling found activity it never delivered and it has been
     # silent for a day.
     WEBHOOK_SILENT = "webhook_silent"

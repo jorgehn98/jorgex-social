@@ -407,6 +407,59 @@ def test_a_post_published_with_no_media_id_leaves_the_rule_waiting(
     assert "rule.bound_to_post" not in actions
 
 
+def test_a_rule_is_bound_when_the_id_of_its_post_shows_up_later(
+    client, headers, ig, sessions, clock, publisher
+):
+    post_id = make_post(client, headers)
+    rule = make_rule(client, headers, post_id=post_id)
+    client.post(f"/v1/posts/{post_id}/publish-now", json={}, headers=headers)
+    ig.fail_next("publish", Unavailable("502"), after=True)
+    listing = ig.list_media
+    ig.list_media = lambda max_items=None: []
+    publisher(sessions)
+    assert get_rule(client, headers, rule["id"])["waiting_for_post"] is True
+
+    ig.list_media = listing
+    clock.advance(minutes=2)
+    publisher(sessions)
+
+    [live] = ig.list_media()
+    assert get_rule(client, headers, rule["id"])["media_ref"] == live.id
+
+
+@pytest.mark.parametrize("caption", ["Another", "A post"])
+def test_a_later_media_does_not_keep_a_confirmed_post_from_its_id(
+    client, headers, ig, sessions, clock, publisher, caption
+):
+    """What went live after Instagram confirmed the post cannot be it."""
+    post_id = make_post(client, headers)
+    rule = make_rule(client, headers, post_id=post_id)
+    client.post(f"/v1/posts/{post_id}/publish-now", json={}, headers=headers)
+    ig.fail_next("publish", Unavailable("502"), after=True)
+    listing = ig.list_media
+    ig.list_media = lambda max_items=None: []
+    publisher(sessions)
+    [ours] = listing()
+
+    def of_post():
+        return client.get(f"/v1/posts/{post_id}", headers=headers).json()
+
+    assert (of_post()["status"], of_post()["external_ref"]) == ("published", None)
+    clock.advance(minutes=2)
+    by_hand = ContainerRequest(ContainerKind.IMAGE, url="https://x.test/a", caption=caption)
+    ig.publish(ig.create_container(by_hand))
+    ig.list_media = lambda max_items=None: [m for m in listing(max_items) if m.id != ours.id]
+    publisher(sessions)
+    assert of_post()["external_ref"] is None
+
+    ig.list_media = listing
+    clock.advance(minutes=2)
+    publisher(sessions)
+
+    assert of_post()["external_ref"] == ours.id
+    assert get_rule(client, headers, rule["id"])["media_ref"] == ours.id
+
+
 # Closing the gap by reading again
 
 

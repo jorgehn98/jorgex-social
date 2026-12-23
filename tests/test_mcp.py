@@ -765,10 +765,14 @@ def assert_fits_and_keeps_the_safety_rules(guide, tools):
         "may not be",
         "you may settle it yourself only when all of this is true",
         "fetched_at later than the attempt's started_at",
+        "With several attempts, take the first one that has the last one's container_ref",
         "exactly one media with a timestamp after that started_at and the post's product_type and "
         "media_type (image: FEED and IMAGE; carousel: FEED and CAROUSEL_ALBUM; reel: REELS and "
         "VIDEO)",
         "The operator did not publish by hand in that window",
+        "No other post of the same type is in outcome_unknown, or published with external_ref "
+        "null, and could have gone live in that window",
+        "If any of this fails, a human decides.",
     ):
         assert sentence in description
     hints = resolve.annotations

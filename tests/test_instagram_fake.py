@@ -90,6 +90,34 @@ def test_server_error_after_going_live_leaves_the_post_published(ig):
     assert [m.caption for m in ig.list_media()] == ["hello"]
 
 
+def test_a_live_container_can_keep_reading_finished(ig):
+    ig.live_reads_finished = True
+    container = ig.create_container(IMAGE)
+    ig.publish(container)
+
+    assert ig.container_status(container) == ContainerStatus.FINISHED
+    with pytest.raises(Refused):
+        ig.publish(container)
+    assert len(ig.list_media()) == 1
+
+
+def test_a_lost_publish_goes_live_later(ig, clock):
+    container = ig.create_container(IMAGE)
+    ig.lose_next_publish(lands_in=timedelta(seconds=30))
+    lands_at = clock.now() + timedelta(seconds=30)
+    with pytest.raises(Unavailable):
+        ig.publish(container)
+
+    assert ig.container_status(container) == ContainerStatus.FINISHED
+    with pytest.raises(Refused):
+        ig.publish(container)
+    assert ig.list_media() == []
+
+    clock.advance(minutes=1)
+    assert [m.timestamp for m in ig.list_media()] == [lands_at]
+    assert ig.container_status(container) == ContainerStatus.PUBLISHED
+
+
 def test_error_before_the_call_changes_nothing(ig):
     container = ig.create_container(IMAGE)
     ig.fail_next("publish", Unavailable("connection reset"))
