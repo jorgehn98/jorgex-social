@@ -555,12 +555,17 @@ def test_the_consent_page_shows_the_client_as_unverified_and_allows_only_its_ori
     assert "form-action 'self';" in browser.get("/ui/").headers["content-security-policy"]
 
 
-def test_only_a_listed_redirect_may_bounce_to_the_other_listed_origins(app, agent, browser):
+def test_only_a_listed_redirect_may_bounce_to_the_other_listed_origins(app, settings, clock):
     # Chromium checks form-action on every redirect after the form, not only on the first.
     old, new = "https://old.example/callback", "https://new.example/callback"
-    listed = (old, new, "https://new.example/other")
-    app.state.settings = replace(app.state.settings, oauth_redirect_uris=listed)
-    app.state.oauth_provider._allowed_redirects = set(listed)
+    listed = Settings.from_env(
+        {"JORGEX_SOCIAL_OAUTH_REDIRECT_URIS": f"{old}, {new}, https://new.example/other"}
+    )
+    # The same database as `app`, which has the operator and the account.
+    allowed = create_app(replace(settings, oauth_redirect_uris=listed.oauth_redirect_uris), clock)
+    agent = TestClient(allowed, base_url=PUBLIC)
+    browser = TestClient(allowed, base_url=PUBLIC, headers={"origin": PUBLIC})
+    sign_in(browser, clock)
 
     def csp(redirect):
         client_id = register(agent, redirect_uris=[redirect]).json()["client_id"]
