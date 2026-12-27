@@ -555,6 +555,22 @@ def test_the_consent_page_shows_the_client_as_unverified_and_allows_only_its_ori
     assert "form-action 'self';" in browser.get("/ui/").headers["content-security-policy"]
 
 
+def test_only_a_listed_redirect_may_bounce_to_the_other_listed_origins(app, agent, browser):
+    # Chromium checks form-action on every redirect after the form, not only on the first.
+    old, new = "https://old.example/callback", "https://new.example/callback"
+    listed = (old, new, "https://new.example/other")
+    app.state.settings = replace(app.state.settings, oauth_redirect_uris=listed)
+    app.state.oauth_provider._allowed_redirects = set(listed)
+
+    def csp(redirect):
+        client_id = register(agent, redirect_uris=[redirect]).json()["client_id"]
+        location = start(agent, client_id, pkce()[1], redirect_uri=redirect).headers["location"]
+        return open_consent(browser, location)[0].headers["content-security-policy"]
+
+    assert "form-action 'self' https://old.example https://new.example;" in csp(old)
+    assert "form-action 'self' http://127.0.0.1:33418;" in csp(REDIRECT)
+
+
 def test_the_answer_is_a_303_with_the_code_and_state(agent, browser):
     client_id = register(agent).json()["client_id"]
     _, fields = open_consent(browser, start(agent, client_id, pkce()[1]).headers["location"])

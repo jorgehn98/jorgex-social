@@ -143,6 +143,13 @@ def _origin(uri: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+def _answer_origins(redirect_uri: str, listed: tuple[str, ...]) -> str:
+    """Where the browser may go after the form is sent. A listed redirect may bounce to another
+    listed one, as when a client moves to a new domain, and Chromium checks every hop."""
+    uris = [redirect_uri, *(listed if redirect_uri in listed else ())]
+    return " ".join(dict.fromkeys(map(_origin, uris)))
+
+
 @consent.get("/consent")
 def consent_page(request: Request, signed_in: RecentSignIn, req: str = ""):
     state = request.app.state
@@ -174,9 +181,10 @@ def consent_page(request: Request, signed_in: RecentSignIn, req: str = ""):
         nonce=nonce,
     )
     # A browser checks the redirect after the form is sent against this page's form-action, so
-    # this page alone allows the exact origin its answer goes back to (spike, Chromium).
+    # this page alone allows the origins its answer may go through (spike, Chromium).
+    origins = _answer_origins(redirect_uri, state.settings.oauth_redirect_uris)
     response.headers["Content-Security-Policy"] = HEADERS["Content-Security-Policy"].replace(
-        "form-action 'self'", f"form-action 'self' {_origin(redirect_uri)}"
+        "form-action 'self'", f"form-action 'self' {origins}"
     )
     return response
 

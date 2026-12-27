@@ -373,7 +373,9 @@ again.
 
 Clients may only register redirect URIs on the loopback address, so an approved code always goes
 back to the machine that asked. A client that needs an https redirect must be listed in
-`JORGEX_SOCIAL_OAUTH_REDIRECT_URIS`. The OAuth endpoints are limited per client address: `/register`
+`JORGEX_SOCIAL_OAUTH_REDIRECT_URIS`. If that address redirects to another host, as after a client
+changes domain, list the final one too: otherwise Chromium stops at the consent page after
+**Allow**. The OAuth endpoints are limited per client address: `/register`
 to 10 a minute and 30 an hour, and `/authorize`, `/token`, `/revoke` and `/upload` to 30 a minute
 and 300 an hour between the four of them, one budget they share. Clients nobody approved are
 forgotten after an hour.
