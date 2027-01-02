@@ -11,7 +11,7 @@
 </div>
 <h3 class="section">Per day</h3>
 <div class="table-wrap"><table>
-  <thead><tr><th>Day</th><th class="num">Reach</th><th class="num">Views</th><th class="num">Engaged</th><th class="num">Followers</th></tr></thead>
+  <thead><tr><th>Day</th><th class="num">Reach</th><th class="num">Views</th><th class="num">Engaged</th></tr></thead>
   <tbody>
   {% for s in history %}
     <tr>
@@ -19,7 +19,6 @@
       {% for name in ["reach", "views", "accounts_engaged"] %}
       <td class="num">{{ "{:,}".format(s.metrics[name]) if s.metrics.get(name) is not none else "—" }}</td>
       {% endfor %}
-      <td class="num">{{ "{:,}".format(s.followers) if s.followers is not none else "—" }}</td>
     </tr>
   {% endfor %}
   </tbody>

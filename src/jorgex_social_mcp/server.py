@@ -505,7 +505,10 @@ def tool_definitions(api: Api) -> list[tuple[str, str, Callable[..., str], ToolA
         limit: Limit = None,
     ) -> str:
         """Account metrics per closed day, newest first, from the stored snapshots: the 90 most
-        recent stored days unless limit says otherwise. No offset: page back with until."""
+        recent stored days unless limit says otherwise. No offset: page back with until.
+
+        followers is the count when it was read, at taken_at, not on that day: days stored by the
+        same sweep repeat one reading. To follow its growth, take one value per taken_at."""
         return call(
             "GET", "/v1/stats/account", query={"since": since, "until": until, "limit": limit}
         )
