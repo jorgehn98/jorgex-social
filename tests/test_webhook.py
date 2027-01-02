@@ -16,20 +16,20 @@ import uvicorn
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
-from jorgex_social.access.tokens import create_token
-from jorgex_social.account import incidents, scope
-from jorgex_social.account.connection import ConnectionTask
-from jorgex_social.account.models import ChannelIncident, Connection, IncidentType
-from jorgex_social.api import create_app
-from jorgex_social.clock import ManualClock
-from jorgex_social.instagram.fake import ACCOUNT_ID, FakeInstagram
-from jorgex_social.instagram.types import ContainerKind, ContainerRequest
-from jorgex_social.logs import JsonFormatter, hide_query_strings
-from jorgex_social.publishing.models import Post
-from jorgex_social.replies.intake import Intake
-from jorgex_social.replies.models import Conversation, Delivery, Event, Rule
-from jorgex_social.replies.task import ReplyTask
-from jorgex_social.replies.webhook import parse
+from cadence.access.tokens import create_token
+from cadence.account import incidents, scope
+from cadence.account.connection import ConnectionTask
+from cadence.account.models import ChannelIncident, Connection, IncidentType
+from cadence.api import create_app
+from cadence.clock import ManualClock
+from cadence.instagram.fake import ACCOUNT_ID, FakeInstagram
+from cadence.instagram.types import ContainerKind, ContainerRequest
+from cadence.logs import JsonFormatter, hide_query_strings
+from cadence.publishing.models import Post
+from cadence.replies.intake import Intake
+from cadence.replies.models import Conversation, Delivery, Event, Rule
+from cadence.replies.task import ReplyTask
+from cadence.replies.webhook import parse
 
 START = datetime(2026, 10, 30, 12, tzinfo=UTC)
 PERSON = "17900000000000042"

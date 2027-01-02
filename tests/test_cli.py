@@ -10,24 +10,24 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import Engine, event, func, inspect, select
 
-from jorgex_social.access.models import ApiToken
-from jorgex_social.access.tokens import create_token
-from jorgex_social.account import crypto, scope
-from jorgex_social.account.credential import credential_context, seal
-from jorgex_social.account.crypto import load_key
-from jorgex_social.account.models import AuditEntry, Connection
-from jorgex_social.cli import main, worker_tasks
-from jorgex_social.clock import ManualClock
-from jorgex_social.config import Settings
-from jorgex_social.db import make_engine, make_sessionmaker
-from jorgex_social.instagram import Clients, network_for
-from jorgex_social.instagram.errors import CredentialUnavailable
-from jorgex_social.instagram.fake import FakeInstagram
-from jorgex_social.instagram.types import Renewal
-from jorgex_social.oauth.models import OAuthClient, OAuthGrant
-from jorgex_social.publishing.models import Post
-from jorgex_social.publishing.worker import PublishTask
-from jorgex_social.replies.task import ReplyTask
+from cadence.access.models import ApiToken
+from cadence.access.tokens import create_token
+from cadence.account import crypto, scope
+from cadence.account.credential import credential_context, seal
+from cadence.account.crypto import load_key
+from cadence.account.models import AuditEntry, Connection
+from cadence.cli import main, worker_tasks
+from cadence.clock import ManualClock
+from cadence.config import Settings
+from cadence.db import make_engine, make_sessionmaker
+from cadence.instagram import Clients, network_for
+from cadence.instagram.errors import CredentialUnavailable
+from cadence.instagram.fake import FakeInstagram
+from cadence.instagram.types import Renewal
+from cadence.oauth.models import OAuthClient, OAuthGrant
+from cadence.publishing.models import Post
+from cadence.publishing.worker import PublishTask
+from cadence.replies.task import ReplyTask
 
 START = datetime(2026, 10, 29, 12, tzinfo=UTC)
 
@@ -36,7 +36,7 @@ def connect_account(settings, monkeypatch) -> None:
     """Connects the simulated account, as an install does before creating its first token."""
     import io
 
-    monkeypatch.setenv("JORGEX_SOCIAL_SECRET_KEY_FILE", str(settings.secret_key_file))
+    monkeypatch.setenv("CADENCE_SECRET_KEY_FILE", str(settings.secret_key_file))
     monkeypatch.setattr("sys.stdin", io.StringIO("pasted-token-not-real\n"))
     main(["connect-instagram"])
 
@@ -59,16 +59,16 @@ def connect_accounts(settings, monkeypatch, *attempts) -> None:
             self.credential_issued_at = self.clock.now()
             return Renewal(self._pasted, self.credential_lifetime)
 
-    monkeypatch.setattr("jorgex_social.cli.FakeInstagram", AccountedFake)
-    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
-    monkeypatch.setenv("JORGEX_SOCIAL_SECRET_KEY_FILE", str(settings.secret_key_file))
+    monkeypatch.setattr("cadence.cli.FakeInstagram", AccountedFake)
+    monkeypatch.setenv("CADENCE_DATABASE_PATH", str(settings.database_path))
+    monkeypatch.setenv("CADENCE_SECRET_KEY_FILE", str(settings.secret_key_file))
     for _, token in attempts:
         monkeypatch.setattr("sys.stdin", io.StringIO(f"{token}\n"))
         main(["connect-instagram"])
 
 
 def test_create_token_prints_secret_once(settings, monkeypatch, capsys):
-    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
+    monkeypatch.setenv("CADENCE_DATABASE_PATH", str(settings.database_path))
     connect_account(settings, monkeypatch)
     capsys.readouterr()
 
@@ -85,14 +85,14 @@ def test_create_token_prints_secret_once(settings, monkeypatch, capsys):
     )
 
     out = json.loads(capsys.readouterr().out)
-    assert out["token"].startswith("jxs_")
+    assert out["token"].startswith("cad_")
     assert out["permissions"]["posts"] == "write"
     assert out["account"]["username"] == "simulated_account"
     assert out["account"]["network"] == "simulation"
 
 
 def test_create_token_needs_a_connected_account(settings, monkeypatch, capsys):
-    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
+    monkeypatch.setenv("CADENCE_DATABASE_PATH", str(settings.database_path))
 
     with pytest.raises(SystemExit, match="no account is connected"):
         main(["create-token", "--name", "agent", "--account", "simulated_account"])
@@ -105,7 +105,7 @@ def test_create_token_needs_a_connected_account(settings, monkeypatch, capsys):
 
 
 def test_create_token_accepts_the_account_id(settings, monkeypatch, capsys):
-    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
+    monkeypatch.setenv("CADENCE_DATABASE_PATH", str(settings.database_path))
     connect_account(settings, monkeypatch)
     capsys.readouterr()
 
@@ -140,14 +140,14 @@ def test_create_token_refuses_an_account_of_the_other_mode(settings, monkeypatch
 
 
 def test_migrate_creates_schema_from_scratch(tmp_path, monkeypatch):
-    path = tmp_path / "fresh" / "jorgex_social.db"
+    path = tmp_path / "fresh" / "cadence.db"
     key = tmp_path / "keys" / "secret.key"
-    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(path))
-    monkeypatch.setenv("JORGEX_SOCIAL_SECRET_KEY_FILE", str(key))
+    monkeypatch.setenv("CADENCE_DATABASE_PATH", str(path))
+    monkeypatch.setenv("CADENCE_SECRET_KEY_FILE", str(key))
 
     main(["migrate"])
 
-    from jorgex_social.config import Settings
+    from cadence.config import Settings
 
     tables = inspect(make_engine(Settings(database_path=path))).get_table_names()
     assert "api_tokens" in tables
@@ -163,9 +163,9 @@ def test_worker_stops_on_sigterm(settings):
     import select
     import signal
 
-    env = {**os.environ, "JORGEX_SOCIAL_DATABASE_PATH": str(settings.database_path)}
+    env = {**os.environ, "CADENCE_DATABASE_PATH": str(settings.database_path)}
     proc = subprocess.Popen(
-        [sys.executable, "-c", "from jorgex_social.cli import main; main(['worker'])"],
+        [sys.executable, "-c", "from cadence.cli import main; main(['worker'])"],
         env=env,
         stdout=subprocess.PIPE,
         text=True,
@@ -180,7 +180,7 @@ def test_worker_stops_on_sigterm(settings):
 
 
 def test_revoked_token_is_listed_without_secret(settings, monkeypatch, capsys):
-    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
+    monkeypatch.setenv("CADENCE_DATABASE_PATH", str(settings.database_path))
     connect_account(settings, monkeypatch)
     capsys.readouterr()
     main(["create-token", "--name", "agent", "--account", "simulated_account"])
@@ -196,9 +196,9 @@ def test_revoked_token_is_listed_without_secret(settings, monkeypatch, capsys):
 
 
 def test_a_second_worker_on_the_same_database_refuses_to_start(settings, monkeypatch):
-    from jorgex_social.cli import acquire_worker_lock
+    from cadence.cli import acquire_worker_lock
 
-    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
+    monkeypatch.setenv("CADENCE_DATABASE_PATH", str(settings.database_path))
     first = acquire_worker_lock(settings)
     try:
         with pytest.raises(SystemExit, match="worker is already running"):
@@ -210,10 +210,10 @@ def test_a_second_worker_on_the_same_database_refuses_to_start(settings, monkeyp
 
 
 def env_for(monkeypatch, settings, **extra):
-    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
-    monkeypatch.setenv("JORGEX_SOCIAL_SECRET_KEY_FILE", str(settings.secret_key_file))
+    monkeypatch.setenv("CADENCE_DATABASE_PATH", str(settings.database_path))
+    monkeypatch.setenv("CADENCE_SECRET_KEY_FILE", str(settings.secret_key_file))
     for name, value in extra.items():
-        monkeypatch.setenv(f"JORGEX_SOCIAL_{name}", value)
+        monkeypatch.setenv(f"CADENCE_{name}", value)
 
 
 def test_connect_instagram_reads_the_token_from_stdin(settings, monkeypatch, capsys):
@@ -221,8 +221,8 @@ def test_connect_instagram_reads_the_token_from_stdin(settings, monkeypatch, cap
 
     from sqlalchemy import select
 
-    from jorgex_social.account.models import Connection
-    from jorgex_social.db import make_sessionmaker
+    from cadence.account.models import Connection
+    from cadence.db import make_sessionmaker
 
     env_for(monkeypatch, settings)
     monkeypatch.setattr("sys.stdin", io.StringIO("pasted-token-not-real\n"))
@@ -396,7 +396,7 @@ def test_the_worker_hands_the_opt_out_words_to_the_reply_task(settings, monkeypa
             super().__init__(*args, **kwargs)
 
     env_for(monkeypatch, settings, OPT_OUT_WORDS="halt,enough")
-    monkeypatch.setattr("jorgex_social.cli.ReplyTask", Recording)
+    monkeypatch.setattr("cadence.cli.ReplyTask", Recording)
     loaded = Settings.from_env()
     sessions = make_sessionmaker(make_engine(loaded))
     with sessions() as session, session.begin():
@@ -419,7 +419,7 @@ def test_the_publish_task_knows_since_when_its_account_was_not_worked_on(setting
             started.append(kwargs["started_at"])
             super().__init__(*args, **kwargs)
 
-    monkeypatch.setattr("jorgex_social.cli.PublishTask", Recording)
+    monkeypatch.setattr("cadence.cli.PublishTask", Recording)
     sessions = make_sessionmaker(make_engine(settings))
     with sessions() as session, session.begin():
         scope.current_account(session, network_for(settings))
@@ -480,7 +480,7 @@ def test_the_worker_only_builds_tasks_for_connected_accounts_in_real_mode(settin
         return lambda sessions: None
 
     for name in ("PublishTask", "SnapshotTask", "ConnectionTask", "ReplyTask"):
-        monkeypatch.setattr(f"jorgex_social.cli.{name}", recording)
+        monkeypatch.setattr(f"cadence.cli.{name}", recording)
 
     _, accounts = worker_tasks(real, ManualClock(START), sessions, key)
     accounts(sessions)
@@ -489,7 +489,7 @@ def test_the_worker_only_builds_tasks_for_connected_accounts_in_real_mode(settin
 
 
 def test_worker_health_fails_while_an_account_goes_unpolled(settings, monkeypatch, capsys):
-    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
+    monkeypatch.setenv("CADENCE_DATABASE_PATH", str(settings.database_path))
     main(["worker-health"])  # nothing connected: nothing to poll
     assert capsys.readouterr().out == "ok\n"
 
@@ -518,13 +518,13 @@ def _unpolled_account(settings, minutes):
 
 
 def test_worker_health_allows_for_a_long_pass_interval(settings, monkeypatch, capsys):
-    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
+    monkeypatch.setenv("CADENCE_DATABASE_PATH", str(settings.database_path))
     _unpolled_account(settings, minutes=40)
     with pytest.raises(SystemExit):
         main(["worker-health"])
 
     # One pass every ten minutes: polls can only come round that often.
-    monkeypatch.setenv("JORGEX_SOCIAL_WORKER_INTERVAL_SECONDS", "600")
+    monkeypatch.setenv("CADENCE_WORKER_INTERVAL_SECONDS", "600")
     main(["worker-health"])
     assert capsys.readouterr().out == "ok\n"
 
@@ -540,7 +540,7 @@ def test_worker_health_allows_for_a_long_pass_interval(settings, monkeypatch, ca
 def test_worker_health_counts_a_publish_in_progress_as_busy(
     settings, monkeypatch, capsys, started_minutes_ago, status, healthy
 ):
-    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
+    monkeypatch.setenv("CADENCE_DATABASE_PATH", str(settings.database_path))
     account_id = _unpolled_account(settings, minutes=90)
     started = datetime.now(UTC) - timedelta(minutes=started_minutes_ago)
     with sqlite3.connect(settings.database_path) as db:
@@ -594,7 +594,7 @@ def test_downgrade_says_where_it_went_and_migrate_comes_back(settings, monkeypat
 
 
 def test_downgrade_refuses_while_a_worker_runs(settings, monkeypatch):
-    from jorgex_social.cli import acquire_worker_lock
+    from cadence.cli import acquire_worker_lock
 
     env_for(monkeypatch, settings)
     newest = revision(settings)
@@ -620,14 +620,14 @@ def test_downgrade_only_takes_an_earlier_revision(settings, monkeypatch, value):
 def test_downgrade_refuses_a_database_nobody_migrated(tmp_path, monkeypatch):
     path = tmp_path / "empty.db"
     path.touch()
-    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(path))
+    monkeypatch.setenv("CADENCE_DATABASE_PATH", str(path))
 
     with pytest.raises(SystemExit, match="is not a revision earlier than the database's, None"):
         main(["downgrade", "0019"])
 
 
 def test_downgrade_needs_a_database(tmp_path, monkeypatch):
-    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(tmp_path / "none" / "none.db"))
+    monkeypatch.setenv("CADENCE_DATABASE_PATH", str(tmp_path / "none" / "none.db"))
 
     with pytest.raises(SystemExit, match="there is no database at"):
         main(["downgrade", "0019"])
@@ -715,7 +715,7 @@ def test_a_downgrade_that_cannot_reach_the_end_changes_nothing(settings, monkeyp
 
 def test_the_copy_is_private_whatever_the_umask(settings):
     """It holds the whole database: credentials, tokens and who wrote."""
-    from jorgex_social.cli import acquire_migration_lock, temporary_database
+    from cadence.cli import acquire_migration_lock, temporary_database
 
     previous = os.umask(0)
     try:
@@ -741,7 +741,7 @@ def test_the_copy_is_private_whatever_the_umask(settings):
 @pytest.mark.parametrize("argv", [["downgrade", "0019"], ["migrate"]])
 def test_a_copy_left_by_a_killed_command_is_removed(settings, monkeypatch, argv):
     """With a journal that belongs to nothing."""
-    from jorgex_social.cli import temporary_database
+    from cadence.cli import temporary_database
 
     env_for(monkeypatch, settings)
     there = files(settings)
@@ -761,7 +761,7 @@ def test_a_downgrade_that_fails_on_the_real_database_says_where_it_is(
 ):
     """Something wrote after the rehearsal: the API, left running."""
     env_for(monkeypatch, settings)
-    monkeypatch.setattr("jorgex_social.cli.rehearse_downgrade", lambda *_: None)
+    monkeypatch.setattr("cadence.cli.rehearse_downgrade", lambda *_: None)
 
     with pytest.raises(SystemExit) as refused:
         main(["downgrade", "0015"])
@@ -781,7 +781,7 @@ def test_a_downgrade_with_no_room_for_the_copy_changes_nothing(settings, monkeyp
         [
             sys.executable,
             "-c",
-            "import resource; from jorgex_social.cli import main;"
+            "import resource; from cadence.cli import main;"
             f"resource.setrlimit(resource.RLIMIT_FSIZE, ({limit}, {limit}));"
             "main(['downgrade', '0019'])",
         ],
@@ -798,14 +798,14 @@ def test_a_downgrade_with_no_room_for_the_copy_changes_nothing(settings, monkeyp
 
 
 def test_migrate_waits_for_a_downgrade(settings, monkeypatch):
-    from jorgex_social.cli import acquire_migration_lock
+    from cadence.cli import acquire_migration_lock
 
     env_for(monkeypatch, settings)
     main(["downgrade", "0019"])
 
     with acquire_migration_lock(settings):
         child = subprocess.Popen(
-            [sys.executable, "-c", "from jorgex_social.cli import main; main(['migrate'])"],
+            [sys.executable, "-c", "from cadence.cli import main; main(['migrate'])"],
             stdout=subprocess.DEVNULL,
         )
         try:

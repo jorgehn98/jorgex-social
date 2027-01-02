@@ -1,10 +1,10 @@
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from jorgex_social.access.deps import SessionDep
-from jorgex_social.access.models import ApiToken
-from jorgex_social.account import scope
-from jorgex_social.db import make_engine, make_sessionmaker
+from cadence.access.deps import SessionDep
+from cadence.access.models import ApiToken
+from cadence.account import scope
+from cadence.db import make_engine, make_sessionmaker
 
 
 def test_reads_happen_inside_the_transaction(settings):

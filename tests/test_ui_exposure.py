@@ -13,12 +13,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from jorgex_social.access import operator
-from jorgex_social.access.limits import RateLimiter, client_key
-from jorgex_social.account import appearance, crypto
-from jorgex_social.api import create_app
-from jorgex_social.clock import ManualClock
-from jorgex_social.ui.routes import BUSY, COOKIE, INVALID, TOO_MANY, safe_next
+from cadence.access import operator
+from cadence.access.limits import RateLimiter, client_key
+from cadence.account import appearance, crypto
+from cadence.api import create_app
+from cadence.clock import ManualClock
+from cadence.ui.routes import BUSY, COOKIE, INVALID, TOO_MANY, safe_next
 
 START = datetime(2026, 10, 30, 12, 0, 10, tzinfo=UTC)
 PASSWORD = "correct horse battery staple"

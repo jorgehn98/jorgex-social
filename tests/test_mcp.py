@@ -10,13 +10,13 @@ from urllib.error import URLError
 import pytest
 from mcp import Client
 
-from jorgex_social.access.tokens import create_token, revoke_token
-from jorgex_social.account import appearance, scope
-from jorgex_social.publishing import media as storage
-from jorgex_social.publishing.models import Post
-from jorgex_social_mcp import client as http_client
-from jorgex_social_mcp.client import Api, ApiError, check_url, urllib_transport
-from jorgex_social_mcp.server import build_server, main
+from cadence.access.tokens import create_token, revoke_token
+from cadence.account import appearance, scope
+from cadence.publishing import media as storage
+from cadence.publishing.models import Post
+from cadence_mcp import client as http_client
+from cadence_mcp.client import Api, ApiError, check_url, urllib_transport
+from cadence_mcp.server import build_server, main
 
 pytestmark = pytest.mark.anyio
 
@@ -533,14 +533,14 @@ def test_url_is_https_or_loopback(url):
     ],
 )
 def test_main_refuses_a_url_that_would_send_the_token_in_the_clear(monkeypatch, url):
-    secret = "jxs_secret_value"
-    monkeypatch.setenv("JORGEX_SOCIAL_URL", url)
-    monkeypatch.setenv("JORGEX_SOCIAL_TOKEN", secret)
+    secret = "cad_secret_value"
+    monkeypatch.setenv("CADENCE_URL", url)
+    monkeypatch.setenv("CADENCE_TOKEN", secret)
 
     def no_network(_api):
         raise AssertionError("main must stop before any request")
 
-    monkeypatch.setattr("jorgex_social_mcp.server.build_server", no_network)
+    monkeypatch.setattr("cadence_mcp.server.build_server", no_network)
 
     with pytest.raises(SystemExit) as exit_:
         main()
@@ -578,7 +578,7 @@ def loopback_server(status=200, body=b"{}", headers=()):
         thread.join()
 
 
-@pytest.mark.parametrize("token", ["jxs_abc\r", "jxs_abc\n", "jxs abc", "jxs_ñ"])
+@pytest.mark.parametrize("token", ["cad_abc\r", "cad_abc\n", "jxs abc", "cad_ñ"])
 def test_a_malformed_token_never_leaks_from_the_real_transport(token):
     # urllib refuses the header before connecting, quoting it whole; nothing listens on port 9.
     with pytest.raises(ApiError) as error:
@@ -589,14 +589,14 @@ def test_a_malformed_token_never_leaks_from_the_real_transport(token):
 
 
 def test_main_refuses_a_malformed_token(monkeypatch):
-    token = "jxs_from_a_crlf_file\r"
-    monkeypatch.setenv("JORGEX_SOCIAL_URL", "http://127.0.0.1:9")
-    monkeypatch.setenv("JORGEX_SOCIAL_TOKEN", token)
+    token = "cad_from_a_crlf_file\r"
+    monkeypatch.setenv("CADENCE_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("CADENCE_TOKEN", token)
 
     with pytest.raises(SystemExit) as exit_:
         main()
 
-    assert "JORGEX_SOCIAL_TOKEN must be visible ASCII" in str(exit_.value.code)
+    assert "CADENCE_TOKEN must be visible ASCII" in str(exit_.value.code)
     assert token.strip() not in str(exit_.value.code)
 
 
@@ -611,7 +611,7 @@ def test_the_token_never_goes_to_an_environment_proxy(monkeypatch):
         # The opener reads the environment when built, so build it with the proxy set.
         monkeypatch.setattr(http_client, "_opener", http_client._make_opener())
 
-        answer = Api(target, "jxs_token", urllib_transport).request("GET", "/v1/token")
+        answer = Api(target, "cad_token", urllib_transport).request("GET", "/v1/token")
 
     assert answer == {"permissions": {}}
     assert (target_hits, proxy_hits) == (["/v1/token"], [])
@@ -620,7 +620,7 @@ def test_the_token_never_goes_to_an_environment_proxy(monkeypatch):
 def test_a_redirect_is_an_error_not_an_answer():
     location = [("Location", "https://elsewhere.example.com/v1/token")]
     with loopback_server(302, b"", location) as (url, hits), pytest.raises(ApiError) as error:
-        build_server(Api(url, "jxs_token", urllib_transport))
+        build_server(Api(url, "cad_token", urllib_transport))
 
     assert hits == ["/v1/token"]
     assert error.value.payload["status"] == 302
@@ -630,7 +630,7 @@ def test_a_redirect_is_an_error_not_an_answer():
 @pytest.mark.parametrize("body", [b"[]", b'{"name": "x"}', b'{"permissions": ["posts"]}'])
 def test_startup_needs_the_token_permissions(body):
     with loopback_server(body=body) as (url, _), pytest.raises(ApiError) as error:
-        build_server(Api(url, "jxs_token", urllib_transport))
+        build_server(Api(url, "cad_token", urllib_transport))
 
     assert error.value.payload["code"] == "invalid_response"
 
@@ -695,7 +695,7 @@ async def test_appearance_tools(app, transport):
         refused = await call(client, "set_appearance", name="Other")
 
     assert before[0] == "ok"
-    assert (before[1]["name"], before[1]["icon"]) == ("Social", None)
+    assert (before[1]["name"], before[1]["icon"]) == ("Cadence", None)
     assert before[1]["variables"]["--accent"] == "#22d3ee"
     assert saved[0] == "ok"
     assert (saved[1]["name"], saved[1]["name_highlight"]) == ("Acme One", "One")
@@ -719,7 +719,7 @@ async def test_set_appearance_cannot_write_css(app, transport):
     assert refused[0] == "error"
     assert refused[1]["code"] == "invalid_appearance"
     assert "ask them to paste it" in refused[1]["message"]
-    assert (after[1]["css"], after[1]["name"]) == ("kept {}", "Social")
+    assert (after[1]["css"], after[1]["name"]) == ("kept {}", "Cadence")
 
 
 async def test_the_guide_says_what_belongs_to_the_installation(app, transport):

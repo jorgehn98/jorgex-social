@@ -1,5 +1,6 @@
 # Secret scan configuration for gitleaks (run in CI over the full history).
-# Keep the default rules; allow only the exact placeholder token used in the documentation examples.
+# Keep the default rules; allow only the exact placeholder token used in the documentation examples
+# (jxs_ is the prefix it has in earlier commits).
 # Not restricted by path on purpose: a path allowlist makes gitleaks skip the whole file, so a real
 # token next to the placeholder would go unnoticed.
 
@@ -8,4 +9,4 @@ useDefault = true
 
 [[allowlists]]
 description = "Placeholder API token in the documentation examples"
-regexes = ['''^jxs_your_token_here$''']
+regexes = ['''^(cad|jxs)_your_token_here$''']

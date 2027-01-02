@@ -1,4 +1,4 @@
-"""The client address behind the reverse proxy, through a real uvicorn started by `jorgex-social
+"""The client address behind the reverse proxy, through a real uvicorn started by `cadence
 serve`: the sign-in limit counts the address the trusted proxy forwards, and ignores the
 X-Forwarded-For of anyone else. 127.0.0.3 plays the proxy (the Docker gateway in compose.yaml);
 127.0.0.1, which uvicorn would trust by default, plays a client reaching the port directly, so the
@@ -47,17 +47,17 @@ def serving(settings):
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith("JORGEX_SOCIAL_") and k != "FORWARDED_ALLOW_IPS"
+        if not k.startswith("CADENCE_") and k != "FORWARDED_ALLOW_IPS"
     }
     env |= {
-        "JORGEX_SOCIAL_DATABASE_PATH": str(settings.database_path),
-        "JORGEX_SOCIAL_MEDIA_DIR": str(settings.media_dir),
-        "JORGEX_SOCIAL_SECRET_KEY_FILE": str(settings.secret_key_file),
-        "JORGEX_SOCIAL_PUBLIC_URL": PUBLIC,
-        "JORGEX_SOCIAL_FORWARDED_ALLOW_IPS": PROXY,
+        "CADENCE_DATABASE_PATH": str(settings.database_path),
+        "CADENCE_MEDIA_DIR": str(settings.media_dir),
+        "CADENCE_SECRET_KEY_FILE": str(settings.secret_key_file),
+        "CADENCE_PUBLIC_URL": PUBLIC,
+        "CADENCE_FORWARDED_ALLOW_IPS": PROXY,
     }
     process = subprocess.Popen(
-        [sys.executable, "-c", "from jorgex_social.cli import main; main()", "serve"]
+        [sys.executable, "-c", "from cadence.cli import main; main()", "serve"]
         + ["--host", "127.0.0.1", "--port", str(port)],
         env=env,
         stdout=subprocess.PIPE,

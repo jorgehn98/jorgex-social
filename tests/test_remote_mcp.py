@@ -38,12 +38,12 @@ from test_oauth import (  # the OAuth fixtures and helpers
     settings,
 )
 
-from jorgex_social.access.tokens import create_token
-from jorgex_social.account import appearance, scope
-from jorgex_social.api import create_app
-from jorgex_social.logs import hide_query_strings
-from jorgex_social.oauth import store
-from jorgex_social.publishing import catalog
+from cadence.access.tokens import create_token
+from cadence.account import appearance, scope
+from cadence.api import create_app
+from cadence.logs import hide_query_strings
+from cadence.oauth import store
+from cadence.publishing import catalog
 
 JPEG = b"\xff\xd8\xff\xe0" + b"j" * 64
 
@@ -314,7 +314,7 @@ async def test_a_crash_in_process_is_logged_and_reaches_the_agent_as_a_500(
 
     assert outcome == "error"
     assert (error["status"], error["code"]) == (500, "http_error")
-    crash = [r for r in caplog.records if r.name == "jorgex_social.remote_mcp.server"]
+    crash = [r for r in caplog.records if r.name == "cadence.remote_mcp.server"]
     assert crash and crash[0].getMessage() == "in-process GET /v1/catalog failed"
     assert "catalog exploded" in caplog.text
     assert tokens["access_token"] not in caplog.text
@@ -496,7 +496,7 @@ async def test_the_remote_set_appearance_cannot_write_css(app, clock):
     assert "css" not in tools["set_appearance"].input_schema["properties"]
     assert refused[0] == "error"
     assert refused[1]["code"] == "invalid_appearance"
-    assert (after[1]["css"], after[1]["name"]) == ("kept {}", "Social")
+    assert (after[1]["css"], after[1]["name"]) == ("kept {}", "Cadence")
     assert saved[0] == "ok" and saved[1]["name"] == "Acme"
 
 

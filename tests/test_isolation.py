@@ -11,11 +11,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select
 
-from jorgex_social.access.tokens import create_token
-from jorgex_social.account.models import AuditEntry, ChannelIncident, Connection
-from jorgex_social.publishing.models import Media
-from jorgex_social.replies.models import Conversation, Delivery, Event, Rule
-from jorgex_social.stats.models import AccountSnapshot, PostSnapshot, RecentMedia
+from cadence.access.tokens import create_token
+from cadence.account.models import AuditEntry, ChannelIncident, Connection
+from cadence.publishing.models import Media
+from cadence.replies.models import Conversation, Delivery, Event, Rule
+from cadence.stats.models import AccountSnapshot, PostSnapshot, RecentMedia
 
 NOW = datetime(2026, 11, 17, 12, tzinfo=UTC)
 JPEG = b"\xff\xd8\xff\xe0" + b"j" * 64

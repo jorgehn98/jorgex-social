@@ -3,23 +3,23 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import func, select, text
 
-from jorgex_social.access.tokens import create_token
-from jorgex_social.account import scope
-from jorgex_social.account.models import ChannelIncident, Connection
-from jorgex_social.clock import ManualClock
-from jorgex_social.instagram.client import InstagramClient
-from jorgex_social.instagram.errors import (
+from cadence.access.tokens import create_token
+from cadence.account import scope
+from cadence.account.models import ChannelIncident, Connection
+from cadence.clock import ManualClock
+from cadence.instagram.client import InstagramClient
+from cadence.instagram.errors import (
     AccountRestricted,
     AuthError,
     RateLimited,
     Refused,
     Unavailable,
 )
-from jorgex_social.instagram.fake import FakeInstagram
-from jorgex_social.instagram.types import ContainerKind, ContainerRequest
-from jorgex_social.publishing.models import Post
-from jorgex_social.stats.models import AccountSnapshot, PostSnapshot
-from jorgex_social.stats.snapshots import (
+from cadence.instagram.fake import FakeInstagram
+from cadence.instagram.types import ContainerKind, ContainerRequest
+from cadence.publishing.models import Post
+from cadence.stats.models import AccountSnapshot, PostSnapshot
+from cadence.stats.snapshots import (
     BACKFILL_DAYS,
     RECENT_MEDIA_KEPT,
     SnapshotTask,
@@ -278,8 +278,8 @@ def test_a_failing_media_waits_a_day_before_retrying(sessions, ig, clock, accoun
 def test_simulated_rows_never_show_as_real(settings, sessions, ig, clock, account_id):
     from fastapi.testclient import TestClient
 
-    from jorgex_social.api import create_app
-    from jorgex_social.config import Settings
+    from cadence.api import create_app
+    from cadence.config import Settings
 
     publish(ig, clock, IMAGE)
     SnapshotTask(ig, clock, account_id=account_id)(sessions)

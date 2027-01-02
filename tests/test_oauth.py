@@ -20,18 +20,18 @@ from mcp.server.auth.provider import TokenError
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
 from sqlalchemy import delete, select, text
 
-from jorgex_social.access import operator
-from jorgex_social.access.tokens import create_token
-from jorgex_social.account import appearance, crypto, scope
-from jorgex_social.account.models import Connection
-from jorgex_social.api import create_app
-from jorgex_social.cli import main
-from jorgex_social.clock import ManualClock
-from jorgex_social.config import Settings
-from jorgex_social.oauth import store
-from jorgex_social.oauth.models import OAuthGrant, OAuthToken
-from jorgex_social.publishing.models import Media
-from jorgex_social.ui.routes import COOKIE
+from cadence.access import operator
+from cadence.access.tokens import create_token
+from cadence.account import appearance, crypto, scope
+from cadence.account.models import Connection
+from cadence.api import create_app
+from cadence.cli import main
+from cadence.clock import ManualClock
+from cadence.config import Settings
+from cadence.oauth import store
+from cadence.oauth.models import OAuthGrant, OAuthToken
+from cadence.publishing.models import Media
+from cadence.ui.routes import COOKIE
 
 PUBLIC = "http://localhost"
 RESOURCE = f"{PUBLIC}/mcp"
@@ -390,7 +390,7 @@ def test_loopback_redirects_are_registered_without_a_secret(agent, uri):
     ],
 )
 def test_a_listed_https_redirect_is_accepted(settings, clock, listed, registered):
-    configured = Settings.from_env({"JORGEX_SOCIAL_OAUTH_REDIRECT_URIS": listed})
+    configured = Settings.from_env({"CADENCE_OAUTH_REDIRECT_URIS": listed})
     allowed = replace(settings, oauth_redirect_uris=configured.oauth_redirect_uris)
     agent = TestClient(create_app(allowed, clock))
 
@@ -559,7 +559,7 @@ def test_only_a_listed_redirect_may_bounce_to_the_other_listed_origins(app, sett
     # Chromium checks form-action on every redirect after the form, not only on the first.
     old, new = "https://old.example/callback", "https://new.example/callback"
     listed = Settings.from_env(
-        {"JORGEX_SOCIAL_OAUTH_REDIRECT_URIS": f"{old}, {new}, https://new.example/other"}
+        {"CADENCE_OAUTH_REDIRECT_URIS": f"{old}, {new}, https://new.example/other"}
     )
     # The same database as `app`, which has the operator and the account.
     allowed = create_app(replace(settings, oauth_redirect_uris=listed.oauth_redirect_uris), clock)
@@ -1175,7 +1175,7 @@ def test_grants_are_listed_and_revoked_from_the_cli(
     app, settings, agent, browser, monkeypatch, capsys
 ):
     client_id, tokens = connect(agent, browser, posts="read")
-    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
+    monkeypatch.setenv("CADENCE_DATABASE_PATH", str(settings.database_path))
 
     main(["list-grants"])
     listing = capsys.readouterr().out
@@ -1195,7 +1195,7 @@ def test_grants_are_listed_and_revoked_from_the_cli(
 def test_the_cli_can_revoke_every_grant(settings, agent, browser, monkeypatch, capsys):
     _, first = connect(agent, browser, posts="read")
     _, second = connect(agent, browser, stats="read")
-    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
+    monkeypatch.setenv("CADENCE_DATABASE_PATH", str(settings.database_path))
 
     main(["revoke-grant", "--all"])
 
