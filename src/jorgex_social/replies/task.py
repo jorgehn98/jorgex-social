@@ -22,8 +22,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from jorgex_social.account import incidents, kill_switch, scope
-from jorgex_social.account.connection import status_at
-from jorgex_social.account.models import Connection, ConnectionStatus, IncidentType
+from jorgex_social.account.models import Connection, IncidentType
 from jorgex_social.clock import Clock
 from jorgex_social.config import Settings
 from jorgex_social.instagram.errors import (
@@ -119,17 +118,17 @@ def _poll_broken(exc: Exception) -> bool:
 def stalled(accounts: Iterable[Connection], now: datetime, interval: timedelta) -> list[Connection]:
     """The accounts the worker should be polling and has not completed a poll of for too long:
     a hung worker, or polls that keep failing. `interval` is how often a poll can come round,
-    the longer of the poll interval and the worker's pass interval. Left out are the accounts not
-    connected yet, the ones whose credential no longer works and the ones with the kill switch on
-    (which a restricted account turns on by itself): each of those has its own status or
-    incident."""
+    the longer of the poll interval and the worker's pass interval. An account whose credential no
+    longer works counts: it completes no poll, and leaving it out once the connection check has
+    marked it would make the worker look recovered while the account is still dead. Left out are
+    the accounts not connected yet and the ones with the kill switch on (which a restricted account
+    turns on by itself)."""
     limit = max(POLL_STALE_AFTER, POLL_STALE_INTERVALS * interval)
     return [
         account
         for account in accounts
         if scope.connected(account)
         and not account.kill_switch
-        and status_at(account, now) in {ConnectionStatus.OK, ConnectionStatus.EXPIRING}
         and (account.replies_polled_at is None or now - account.replies_polled_at > limit)
     ]
 
