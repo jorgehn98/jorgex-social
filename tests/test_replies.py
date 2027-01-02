@@ -2523,18 +2523,52 @@ def _account(**fields):
         ({"replies_polled_at": None}, True),  # connected and never polled
         # The credential expires soon but still works: still polled.
         ({"replies_polled_at": None, "credential_expires_at": START + timedelta(days=2)}, True),
-        # Each of these has its own status or incident.
-        ({"replies_polled_at": None, "external_account_id": ""}, False),
+        # A dead credential completes no poll, so it fails for as long as it stays dead...
+        ({"replies_polled_at": None, "status": "revoked"}, True),
+        ({"replies_polled_at": None, "status": "unreadable"}, True),
+        ({"replies_polled_at": None, "credential_expires_at": START}, True),
+        # ...unless the kill switch says the operator has stopped the account.
+        ({"replies_polled_at": None, "status": "revoked", "kill_switch": True}, False),
         ({"replies_polled_at": None, "kill_switch": True}, False),
-        ({"replies_polled_at": None, "status": "revoked"}, False),
-        ({"replies_polled_at": None, "status": "unreadable"}, False),
-        ({"replies_polled_at": None, "credential_expires_at": START}, False),
+        ({"replies_polled_at": None, "external_account_id": ""}, False),  # not connected yet
     ],
 )
 def test_an_account_is_stalled_when_its_polls_stop(fields, is_stalled):
     account = _account(**fields)
 
     assert (stalled([account], START, timedelta(seconds=120)) == [account]) is is_stalled
+
+
+@pytest.mark.parametrize("revoked_at", [5, 55])
+def test_a_revoked_account_stays_stalled_until_it_works_again(
+    ig, sessions, clock, account_id, revoked_at
+):
+    """Whatever the minute of the hourly connection check, which marks it as revoked."""
+    tasks = (
+        ConnectionTask(ig, clock, None, account_id=account_id),
+        ReplyTask(ig, clock, account_id=account_id),
+    )
+
+    def stalled_after(minutes):
+        """Minute by minute, whether the account was stalled."""
+        seen = []
+        for _ in range(minutes):
+            clock.advance(minutes=1)
+            for task in tasks:
+                task(sessions)
+            with sessions() as session:
+                account = session.get(Connection, account_id)
+                seen.append(stalled([account], clock.now(), timedelta(seconds=120)) == [account])
+        return seen
+
+    assert not any(stalled_after(revoked_at))
+    ig.revoke()
+    after = stalled_after(180)
+    assert after.index(True) <= 31
+    assert all(after[31:])
+
+    ig.revoked = False
+    assert not any(stalled_after(70)[2:])
 
 
 def test_a_long_interval_widens_the_limit():

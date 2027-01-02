@@ -529,14 +529,22 @@ def test_worker_health_allows_for_a_long_pass_interval(settings, monkeypatch, ca
     assert capsys.readouterr().out == "ok\n"
 
 
-@pytest.mark.parametrize(("started_minutes_ago", "healthy"), [(60, True), (24 * 60, False)])
+@pytest.mark.parametrize(
+    ("started_minutes_ago", "status", "healthy"),
+    [
+        (60, "ok", True),
+        (24 * 60, "ok", False),  # older than any live attempt: the worker died in it
+        (60, "revoked", False),  # publishing is not why this one goes unpolled
+    ],
+)
 def test_worker_health_counts_a_publish_in_progress_as_busy(
-    settings, monkeypatch, capsys, started_minutes_ago, healthy
+    settings, monkeypatch, capsys, started_minutes_ago, status, healthy
 ):
     monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
     account_id = _unpolled_account(settings, minutes=90)
     started = datetime.now(UTC) - timedelta(minutes=started_minutes_ago)
     with sqlite3.connect(settings.database_path) as db:
+        db.execute("UPDATE connections SET status = ? WHERE id = ?", (status, account_id))
         db.execute(
             "INSERT INTO posts (id, account_id, type, status, caption, ai_generated,"
             " content_hash, created_at, updated_at)"
@@ -552,7 +560,7 @@ def test_worker_health_counts_a_publish_in_progress_as_busy(
     if healthy:
         main(["worker-health"])
         assert capsys.readouterr().out == "ok (publishing)\n"
-    else:  # older than any live attempt: the worker died in it
+    else:
         with pytest.raises(SystemExit, match="simulated_account"):
             main(["worker-health"])
 

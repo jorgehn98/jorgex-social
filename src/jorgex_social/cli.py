@@ -28,10 +28,10 @@ from jorgex_social.access import operator
 from jorgex_social.access.models import ApiToken
 from jorgex_social.access.tokens import Group, Level, TokenError, create_token, revoke_token
 from jorgex_social.account import appearance, scope
-from jorgex_social.account.connection import ConnectionTask, connect
+from jorgex_social.account.connection import ConnectionTask, connect, status_at
 from jorgex_social.account.credential import NotConnected
 from jorgex_social.account.crypto import SecretKeyError, ensure_key, load_key
-from jorgex_social.account.models import Connection
+from jorgex_social.account.models import Connection, ConnectionStatus
 from jorgex_social.clock import Clock, SystemClock
 from jorgex_social.config import Settings
 from jorgex_social.db import make_engine, make_sessionmaker
@@ -570,7 +570,8 @@ def cmd_worker_health(_: argparse.Namespace, settings: Settings) -> None:
     with sessions() as session:
         # Publishing holds the whole pass, every account's polls included, and a carousel of
         # videos can take longer than the limit: busy, not hung, until the attempt could only
-        # belong to a dead worker.
+        # belong to a dead worker. That excuses no account whose credential is known to be dead:
+        # its polls would not complete anyway, and one good check is a recovery to Docker.
         publishing = session.scalar(
             select(PublishAttempt.id).where(
                 PublishAttempt.result == AttemptResult.IN_PROGRESS,
@@ -578,15 +579,12 @@ def cmd_worker_health(_: argparse.Namespace, settings: Settings) -> None:
             )
         )
         interval = max(settings.reply_poll_seconds, settings.worker_interval_seconds)
-        late = (
-            []
-            if publishing
-            else stalled(
-                scope.accounts_of(session, network_for(settings)),
-                now,
-                timedelta(seconds=interval),
-            )
+        late = stalled(
+            scope.accounts_of(session, network_for(settings)), now, timedelta(seconds=interval)
         )
+        if publishing:
+            working = {ConnectionStatus.OK, ConnectionStatus.EXPIRING}
+            late = [account for account in late if status_at(account, now) not in working]
         # The connection's own state too: a credential revoked since its last check, or a long rate
         # limit, also stops the polls before the hourly check can say so. A missing permission to
         # read comments or messages stops them with the connection still `ok`.
