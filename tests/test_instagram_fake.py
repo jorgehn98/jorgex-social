@@ -2,10 +2,10 @@ from datetime import timedelta
 
 import pytest
 
-from jorgex_social.clock import ManualClock
-from jorgex_social.instagram.errors import Refused, Unavailable
-from jorgex_social.instagram.fake import ACCOUNT_ID, FakeInstagram
-from jorgex_social.instagram.types import (
+from cadence.clock import ManualClock
+from cadence.instagram.errors import Refused, Unavailable
+from cadence.instagram.fake import ACCOUNT_ID, FakeInstagram
+from cadence.instagram.types import (
     ContainerKind,
     ContainerRequest,
     ContainerStatus,
@@ -232,7 +232,7 @@ def test_untracked_credential_never_expires(ig, clock):
 
 
 def test_renewal_follows_metas_rules(clock):
-    from jorgex_social.instagram.errors import AuthError
+    from cadence.instagram.errors import AuthError
 
     ig = FakeInstagram(clock, credential_issued_at=clock.now())
 
@@ -251,7 +251,7 @@ def test_renewal_follows_metas_rules(clock):
 
 
 def test_revoked_credential_fails_every_call(ig):
-    from jorgex_social.instagram.errors import AuthError
+    from cadence.instagram.errors import AuthError
 
     ig.revoke()
 

@@ -5,16 +5,16 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
-from jorgex_social.access.tokens import create_token
-from jorgex_social.account import scope
-from jorgex_social.account.models import AuditEntry
-from jorgex_social.api import create_app
-from jorgex_social.clock import ManualClock
-from jorgex_social.config import Settings
-from jorgex_social.publishing import catalog
-from jorgex_social.publishing import media as storage
-from jorgex_social.publishing.models import Media, Post, PostItem, PublishAttempt
-from jorgex_social.replies.models import Rule
+from cadence.access.tokens import create_token
+from cadence.account import scope
+from cadence.account.models import AuditEntry
+from cadence.api import create_app
+from cadence.clock import ManualClock
+from cadence.config import Settings
+from cadence.publishing import catalog
+from cadence.publishing import media as storage
+from cadence.publishing.models import Media, Post, PostItem, PublishAttempt
+from cadence.replies.models import Rule
 
 START = datetime(2026, 10, 29, 12, tzinfo=UTC)
 JPEG = b"\xff\xd8\xff\xe0" + b"j" * 64

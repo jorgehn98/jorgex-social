@@ -7,8 +7,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from jorgex_social.instagram.client import InstagramClient
-from jorgex_social.instagram.errors import (
+from cadence.instagram.client import InstagramClient
+from cadence.instagram.errors import (
     AccountRestricted,
     AuthError,
     NotSent,
@@ -16,7 +16,7 @@ from jorgex_social.instagram.errors import (
     Refused,
     Unavailable,
 )
-from jorgex_social.instagram.types import ContainerKind, ContainerRequest, ProductType
+from cadence.instagram.types import ContainerKind, ContainerRequest, ProductType
 
 TOKEN = "test-token-not-real"
 

@@ -6,14 +6,14 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
-from jorgex_social.access import deps
-from jorgex_social.access.deps import require
-from jorgex_social.access.models import ApiToken
-from jorgex_social.access.tokens import Group, Level, TokenError, create_token
-from jorgex_social.account import scope
-from jorgex_social.api import create_app
-from jorgex_social.clock import ManualClock
-from jorgex_social.db import utcnow
+from cadence.access import deps
+from cadence.access.deps import require
+from cadence.access.models import ApiToken
+from cadence.access.tokens import Group, Level, TokenError, create_token
+from cadence.account import scope
+from cadence.api import create_app
+from cadence.clock import ManualClock
+from cadence.db import utcnow
 
 
 def make_token_account(app) -> str:
@@ -65,7 +65,7 @@ def test_token_use_is_recorded(app, client):
         assert session.scalar(select(ApiToken.last_used_at)) is not None
 
 
-@pytest.mark.parametrize("headers", [{}, auth("jxs_unknown"), {"Authorization": "Basic x"}])
+@pytest.mark.parametrize("headers", [{}, auth("cad_unknown"), {"Authorization": "Basic x"}])
 def test_rejects_missing_or_unknown_token(client, headers):
     response = client.get("/v1/token", headers=headers)
 
@@ -124,7 +124,7 @@ def test_unknown_token_is_rejected_while_the_database_is_being_written(app, clie
     lock (and a flood of them cannot stall the worker)."""
     with app.state.sessionmaker() as writer, writer.begin():
         writer.execute(select(ApiToken.id)).all()
-        response = client.get("/v1/token", headers=auth("jxs_unknown"))
+        response = client.get("/v1/token", headers=auth("cad_unknown"))
 
     assert response.status_code == 401
 

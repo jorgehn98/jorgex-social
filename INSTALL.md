@@ -1,4 +1,4 @@
-# Installing jorgex-social
+# Installing Cadence
 
 This guide takes you from a clean server to a running installation connected to your own Instagram
 professional accounts. Start in simulation, which needs no Meta account, and switch to real mode
@@ -46,7 +46,7 @@ database, uploaded media and the secret key) lives in the `data` volume, mounted
 ## Start in simulation
 
 ```sh
-git clone <repository-url> jorgex-social && cd jorgex-social
+git clone <repository-url> cadence && cd cadence
 cp .env.example .env
 docker compose up -d --build
 curl http://127.0.0.1:8000/health      # {"status":"ok","simulation":true}
@@ -61,10 +61,10 @@ Run exactly one worker: two would both publish what is due. The worker holds a l
 database, so a second one (`--scale worker=2`) exits with an error and restarts in a loop. The lock is
 reliable on a local Docker volume, not necessarily on a network filesystem; keep `/data` local.
 
-The worker's healthcheck is `jorgex-social worker-health`. The command fails, printing which
+The worker's healthcheck is `cadence worker-health`. The command fails, printing which
 account and since when, when a connected account has gone without a completed poll of its comments
-and messages for 30 minutes, or five times the longer of `JORGEX_SOCIAL_REPLY_POLL_SECONDS` and
-`JORGEX_SOCIAL_WORKER_INTERVAL_SECONDS` if that is longer: a hung worker, or polls that keep
+and messages for 30 minutes, or five times the longer of `CADENCE_REPLY_POLL_SECONDS` and
+`CADENCE_WORKER_INTERVAL_SECONDS` if that is longer: a hung worker, or polls that keep
 failing. Docker marks the container `unhealthy` after three failures in a row, a minute apart, and
 does not restart it for that, so point your container monitoring at it. While a post is being
 published the worker counts as busy, not hung, since publishing holds every account's polls; only
@@ -88,10 +88,10 @@ then create a token for it, granting only the groups the client needs:
 
 ```sh
 # In simulation the fake account accepts any placeholder token; nothing reaches Meta.
-docker compose exec api jorgex-social connect-instagram
-docker compose exec api jorgex-social create-token --name my-agent --account simulated_account \
+docker compose exec api cadence connect-instagram
+docker compose exec api cadence create-token --name my-agent --account simulated_account \
   --grant posts=write --grant scheduling=write --grant stats=read
-curl -H "Authorization: Bearer jxs_your_token_here" http://127.0.0.1:8000/v1/token
+curl -H "Authorization: Bearer cad_your_token_here" http://127.0.0.1:8000/v1/token
 ```
 
 `--account` takes the account's username or its `account_id` (the connection's id), as
@@ -99,9 +99,9 @@ curl -H "Authorization: Bearer jxs_your_token_here" http://127.0.0.1:8000/v1/tok
 token works only in the mode of its account: a service in real mode refuses a token of the
 simulated account with `account_in_other_mode`, and the other way round, because the worker only
 publishes to the accounts of its own mode. Create a token per mode instead of reusing one. The token is printed once and works on that account
-alone. `jorgex-social list-tokens` and `revoke-token --name ...` manage them the same way. The API
+alone. `cadence list-tokens` and `revoke-token --name ...` manage them the same way. The API
 reference is at `/docs` in simulation; in real mode it answers 404 unless
-`JORGEX_SOCIAL_API_DOCS=true`.
+`CADENCE_API_DOCS=true`.
 
 ## One installation, several accounts
 
@@ -236,9 +236,9 @@ social.example.com {
 
 `header_up X-Forwarded-For {remote_host}` **replaces** whatever the client sent with the address it
 connected from; never let the proxy append to a client's header. The service believes that header
-only from the proxy (`JORGEX_SOCIAL_FORWARDED_ALLOW_IPS`), and limits sign-in attempts per address.
+only from the proxy (`CADENCE_FORWARDED_ALLOW_IPS`), and limits sign-in attempts per address.
 With Docker, the proxy reaches the container from the gateway of the network `compose.yaml` defines
-(`172.30.250.1` unless you set `JORGEX_SOCIAL_DOCKER_SUBNET` and `JORGEX_SOCIAL_DOCKER_GATEWAY` in
+(`172.30.250.1` unless you set `CADENCE_DOCKER_SUBNET` and `CADENCE_DOCKER_GATEWAY` in
 `.env`), so that is the address trusted. Without Docker the default trusts `127.0.0.1` and `::1`.
 
 The service also answers 404 to `/v1`, `/docs`, `/redoc` and `/openapi.json` for any request that
@@ -255,7 +255,7 @@ docker compose logs api | grep '/ui/login'
 
 The line must show your own public address. If it shows the Docker gateway (`172.30.250.1`) instead,
 the trusted address does not match the proxy and every visitor shares one sign-in limit, yours
-included: fix `JORGEX_SOCIAL_FORWARDED_ALLOW_IPS` (or the two Docker variables) before going on.
+included: fix `CADENCE_FORWARDED_ALLOW_IPS` (or the two Docker variables) before going on.
 
 Caddy writes no access log unless you add a `log` directive; if you do, it already redacts the
 `Authorization` and `Cookie` headers, so leave `log_credentials` off. It does not redact paths: an
@@ -266,7 +266,7 @@ To use the API from your machine, open a tunnel and talk to `localhost` as if th
 
 ```sh
 ssh -N -L 8000:127.0.0.1:8000 <server>
-curl -H "Authorization: Bearer jxs_your_token_here" http://localhost:8000/v1/token
+curl -H "Authorization: Bearer cad_your_token_here" http://localhost:8000/v1/token
 ```
 
 Point the MCP server at `http://localhost:8000` while the tunnel is open (see
@@ -284,15 +284,15 @@ whole installation, so its header offers only Home: the section links need an ac
 authenticator app:
 
 ```sh
-docker compose exec api jorgex-social create-operator   # asks for the password (12+ characters)
-docker compose exec api jorgex-social enroll-totp       # shows an otpauth:// URI, asks for a code
+docker compose exec api cadence create-operator   # asks for the password (12+ characters)
+docker compose exec api cadence enroll-totp       # shows an otpauth:// URI, asks for a code
 ```
 
 `enroll-totp` prints the secret as an `otpauth://` URI (and as a plain key) for your authenticator
 app, and only enables it once you type a code the app shows. Running it again replaces the second
 factor; `set-password` changes the password. Both sign every browser out.
 
-With the proxy above, open `https://social.example.com/ui/`. `JORGEX_SOCIAL_PUBLIC_URL` must be that
+With the proxy above, open `https://social.example.com/ui/`. `CADENCE_PUBLIC_URL` must be that
 same origin: every form the interface posts (signing in and out, Settings) must come from it, which is what
 stops another site from posting on your behalf. Through the SSH tunnel, `http://localhost:8000/ui/`
 works too. The session cookie is `Secure` for every host except a loopback one (`localhost`,
@@ -302,7 +302,7 @@ password and code again when you signed in over an hour ago; the rest of the int
 in.
 
 Each client address (IPv6: each `/64`) gets 5 sign-in attempts a minute and 20 an hour
-(`JORGEX_SOCIAL_LOGIN_LIMIT_PER_MINUTE`, `JORGEX_SOCIAL_LOGIN_LIMIT_PER_HOUR`); beyond that the
+(`CADENCE_LOGIN_LIMIT_PER_MINUTE`, `CADENCE_LOGIN_LIMIT_PER_HOUR`); beyond that the
 service answers 429 without checking anything. There is no account lockout, so nobody can keep you
 out by failing on purpose from elsewhere. Password checks are expensive by design; at most two run at
 once, and a sign-in that cannot get a turn within two seconds gets 503.
@@ -322,12 +322,12 @@ addresses, with `wrong_code` as their reason.
 ## Remote MCP
 
 An agent connects to `https://social.example.com/mcp` with nothing but that URL: no token to copy,
-no tunnel. It needs `JORGEX_SOCIAL_PUBLIC_URL` set (it is the OAuth issuer; without it neither `/mcp`
+no tunnel. It needs `CADENCE_PUBLIC_URL` set (it is the OAuth issuer; without it neither `/mcp`
 nor OAuth exist), the proxy above, and the operator with a password and a TOTP code (see
 [Web interface](#web-interface)). With Claude Code:
 
 ```sh
-claude mcp add --transport http jorgex-social https://social.example.com/mcp
+claude mcp add --transport http cadence https://social.example.com/mcp
 ```
 
 or, in a `.mcp.json`:
@@ -335,7 +335,7 @@ or, in a `.mcp.json`:
 ```json
 {
   "mcpServers": {
-    "jorgex-social": { "type": "http", "url": "https://social.example.com/mcp" }
+    "cadence": { "type": "http", "url": "https://social.example.com/mcp" }
   }
 }
 ```
@@ -362,14 +362,14 @@ hour.
 Grants are listed and ended from the server:
 
 ```sh
-docker compose exec api jorgex-social list-grants
-docker compose exec api jorgex-social revoke-grant --id <id>   # or --all
+docker compose exec api cadence list-grants
+docker compose exec api cadence revoke-grant --id <id>   # or --all
 ```
 
 Ending a grant ends its tokens and upload URLs; the client stays registered, so it can ask for your
 consent again. Changing the password (`set-password`) or the second factor (`enroll-totp`) ends every
 grant. If a client keeps failing to connect after that, clear what it stored and start again; with
-Claude Code, `claude mcp logout jorgex-social` (the name you gave it in `claude mcp add`).
+Claude Code, `claude mcp logout cadence` (the name you gave it in `claude mcp add`).
 
 A grant lasts 90 days from your consent (`expires_at` in `list-grants`), however often its tokens are
 refreshed. Past that its tokens and upload URLs stop working and the client asks for your consent
@@ -377,7 +377,7 @@ again.
 
 Clients may only register redirect URIs on the loopback address, so an approved code always goes
 back to the machine that asked. A client that needs an https redirect must be listed in
-`JORGEX_SOCIAL_OAUTH_REDIRECT_URIS`. If that address redirects to another host, as after a client
+`CADENCE_OAUTH_REDIRECT_URIS`. If that address redirects to another host, as after a client
 changes domain, list every address it goes through too: otherwise Chromium stops at the consent page
 after **Allow**. The OAuth endpoints are limited per client address: `/register`
 to 10 a minute and 30 an hour, and `/authorize`, `/token`, `/revoke` and `/upload` to 30 a minute
@@ -386,8 +386,8 @@ forgotten after an hour.
 
 ## Your own look
 
-The interface ships with a neutral name and icon. To set your own, open the profile menu at the top
-right and go to Settings, Appearance:
+The interface ships with this project's name and a neutral icon. To set your own, open the profile
+menu at the top right and go to Settings, Appearance:
 
 - **Product name**, 1 to 40 characters, shown in the header, on the sign-in page and in the title.
   You can pick a part of it to show in the accent colour.
@@ -414,7 +414,7 @@ CSS can hide the page that would undo it (`body { display: none }`). To recover,
 the CSS, name and icon, as the Settings page's reset does:
 
 ```sh
-docker compose exec api jorgex-social reset-appearance
+docker compose exec api cadence reset-appearance
 ```
 
 Upgrading an existing installation: raise your proxy's request body limit for `/ui` to 1 MB, as in
@@ -504,7 +504,7 @@ accounts, and this one serves only yours. If a new app behaves differently, plea
    shell history.
 
    ```sh
-   docker compose run --rm -e JORGEX_SOCIAL_SIMULATION=false api jorgex-social connect-instagram
+   docker compose run --rm -e CADENCE_SIMULATION=false api cadence connect-instagram
    ```
 
    Without an interactive terminal, paste the token into a shell variable and pipe it, so it is
@@ -512,22 +512,22 @@ accounts, and this one serves only yours. If a new app behaves differently, plea
 
    ```sh
    read -rs IG_TOKEN
-   printf '%s\n' "$IG_TOKEN" | docker compose run --rm -T -e JORGEX_SOCIAL_SIMULATION=false \
-     api jorgex-social connect-instagram
+   printf '%s\n' "$IG_TOKEN" | docker compose run --rm -T -e CADENCE_SIMULATION=false \
+     api cadence connect-instagram
    unset IG_TOKEN
    ```
 
    Run it once per account. Connecting the same account again refreshes its credential and leaves
    its posts and tokens alone; a different account is added as another account, and no existing
    account is replaced.
-2. In `.env`, set `JORGEX_SOCIAL_PUBLIC_URL=https://social.example.com` (your domain) and
-   `JORGEX_SOCIAL_SIMULATION=false`.
+2. In `.env`, set `CADENCE_PUBLIC_URL=https://social.example.com` (your domain) and
+   `CADENCE_SIMULATION=false`.
 3. Apply the change with `docker compose up -d`. `GET /v1/account` reports the connection, open
    incidents, the kill switch and the webhook. Create a token for each real account, since the one
    you made in simulation works on the simulated account alone:
 
    ```sh
-   docker compose exec api jorgex-social create-token --name my-agent --account <its username> \
+   docker compose exec api cadence create-token --name my-agent --account <its username> \
      --grant posts=write --grant scheduling=write --grant stats=read
    ```
 
@@ -549,7 +549,7 @@ installation's, shared by every account; what each account subscribes is its own
 The app must be published (Live) first.
 
 1. Generate a random verify token, for example `openssl rand -hex 32`.
-2. In `.env`, set `JORGEX_SOCIAL_WEBHOOK_VERIFY_TOKEN` to it and `JORGEX_SOCIAL_META_APP_SECRET` to
+2. In `.env`, set `CADENCE_WEBHOOK_VERIFY_TOKEN` to it and `CADENCE_META_APP_SECRET` to
    the **Instagram app secret**: the one shown with the Instagram app ID on the
    **API setup with Instagram login** page. It is not the app secret under **App settings > Basic**;
    notifications signed with the Instagram app secret would fail verification against that one and
@@ -575,7 +575,7 @@ secret; anything else gets 403 and is not processed. Notification bodies hold ot
 and are never logged or stored. `GET /v1/account` shows when the last valid notification arrived.
 
 A direct message you send by hand from Instagram pauses automatic replies to that person for
-`JORGEX_SOCIAL_HUMAN_PAUSE_MINUTES` (30), so a rule does not talk over you. Meta echoes messages sent
+`CADENCE_HUMAN_PAUSE_MINUTES` (30), so a rule does not talk over you. Meta echoes messages sent
 from the Instagram app as webhook notifications, which is what triggers the pause; without the
 webhook, `POST /v1/conversations/{id}/pause` does the same by hand. A pause also holds back replies
 to that person's comments, but only when Instagram uses the same id for a comment's author and a
@@ -604,7 +604,7 @@ Two kinds of comment do not come from your own posts as they are:
 
 - **Late.** The worker does one thing at a time, so a long video can hold back the next posts. One
   that was only waiting its turn goes out up to two hours late, or up to
-  `JORGEX_SOCIAL_PUBLISH_GRACE_MINUTES` (30) if you set that longer. One whose time passed more than
+  `CADENCE_PUBLISH_GRACE_MINUTES` (30) if you set that longer. One whose time passed more than
   those grace minutes ago with the worker down, the kill switch on or the credential unreadable is
   not published: it fails as `missed_schedule`, as does anything past the limit, even if its media
   were being prepared.
@@ -647,7 +647,7 @@ A rule can be ready before its post has a media id, so a scheduled post needs no
 Until the post is published the rule shows `waiting_for_post` and answers nothing on any post. When
 the worker or `POST /v1/posts/{id}/resolve` marks the post published, the rule gets the post's
 `media_ref` by itself. A comment written in the moments before that is answered at the next poll, up
-to `JORGEX_SOCIAL_REPLY_POLL_SECONDS` (120) later, with the usual reply windows counted from the
+to `CADENCE_REPLY_POLL_SECONDS` (120) later, with the usual reply windows counted from the
 comment. After an `outcome_unknown` settled later, comments from hours or days earlier are answered
 too, within the 24-hour public and 7-day private windows.
 
@@ -673,14 +673,14 @@ Too many automatic replies can get an Instagram account restricted, so they are 
 - A rule answers one person once per post, however many times they repeat the keyword. A later
   comment on another post, or one matching another rule, is answered.
 - A rule answers one person's direct messages at most once every
-  `JORGEX_SOCIAL_REPLY_COOLDOWN_MINUTES` (60). Here and in the previous point, a reply that Instagram
+  `CADENCE_REPLY_COOLDOWN_MINUTES` (60). Here and in the previous point, a reply that Instagram
   refused does not count, since nothing went out, and one that ended as `unknown` does.
-- At most `JORGEX_SOCIAL_REPLIES_PER_MINUTE` (12) replies go out in any minute, per account. The rest
+- At most `CADENCE_REPLIES_PER_MINUTE` (12) replies go out in any minute, per account. The rest
   stay pending and the worker continues on later passes: answers to direct messages first, then
   replies to comments, each from the oldest.
-- At most `JORGEX_SOCIAL_HOURLY_PRIVATE_REPLY_CAP` (500) private replies go out in any hour, per
+- At most `CADENCE_HOURLY_PRIVATE_REPLY_CAP` (500) private replies go out in any hour, per
   account: the direct messages sent because of a comment. Meta allows 750 an hour. At most
-  `JORGEX_SOCIAL_HOURLY_PUBLIC_REPLY_CAP` (300) public replies go out in any hour, per account. Meta
+  `CADENCE_HOURLY_PUBLIC_REPLY_CAP` (300) public replies go out in any hour, per account. Meta
   publishes no limit for those; the cap is a safety net against a runaway rule. Answers to a direct
   message have
   no hourly cap: Meta allows 100 a second, and the per-minute pace holds them. A reply over a cap is
@@ -691,11 +691,11 @@ Too many automatic replies can get an Instagram account restricted, so they are 
 - A public reply not sent within 24 hours of the comment is skipped.
 - When Instagram gives no usable answer to a reply (a server error, a timeout), it may have gone out:
   it ends as `unknown` and is never sent again. The account's other replies then wait for the next
-  poll (`JORGEX_SOCIAL_REPLY_POLL_SECONDS`, 120), so an outage does not spend them all, and after a
+  poll (`CADENCE_REPLY_POLL_SECONDS`, 120), so an outage does not spend them all, and after a
   poll that could read neither comments nor messages nothing is sent until one can. A reply that
   never left, because the connection was refused or the name did not resolve, stays pending. A rate
   limit holds only its own kind of reply until the next poll.
-- A direct message that is exactly one of `JORGEX_SOCIAL_OPT_OUT_WORDS` (`stop`, `unsubscribe`,
+- A direct message that is exactly one of `CADENCE_OPT_OUT_WORDS` (`stop`, `unsubscribe`,
   `baja`) silences that person for good, as Meta's Developer Policies (5.2b) ask to respect opt-outs
   immediately. Case, accents, invisible characters and punctuation, symbols or emoji at either end are
   ignored, so "Stop!" and "stop ❤️" count, but the rest of the message must match exactly, so
@@ -755,7 +755,7 @@ What the service cannot do for you:
 - Automated replies must say they are automated where the law requires it. That is yours to write into
   the variants and to check for your country.
 - Meta's Messenger policy asks bots to answer within 30 seconds. Its scope on Instagram is not stated.
-  Polling can take up to `JORGEX_SOCIAL_REPLY_POLL_SECONDS` (120), so the webhook is what meets it.
+  Polling can take up to `CADENCE_REPLY_POLL_SECONDS` (120), so the webhook is what meets it.
 
 ## Backups
 
@@ -767,10 +767,10 @@ in an image.
 Copy the database with SQLite's online backup, which is consistent while both services keep running:
 
 ```sh
-install -d -m 700 ~/jorgex-social-backups
-docker compose exec api python -c "import sqlite3; sqlite3.connect('/data/jorgex-social.db').backup(sqlite3.connect('/data/backup.db'))"
-docker compose cp api:/data/backup.db ~/jorgex-social-backups/jorgex-social-$(date +%F-%H%M%S).db
-chmod 600 ~/jorgex-social-backups/*.db
+install -d -m 700 ~/cadence-backups
+docker compose exec api python -c "import sqlite3; sqlite3.connect('/data/cadence.db').backup(sqlite3.connect('/data/backup.db'))"
+docker compose cp api:/data/backup.db ~/cadence-backups/cadence-$(date +%F-%H%M%S).db
+chmod 600 ~/cadence-backups/*.db
 docker compose exec api rm /data/backup.db
 ```
 
@@ -778,8 +778,8 @@ Copy the key once, and again only if you replace it. Take it off the server to a
 place (a password manager or an encrypted drive), never next to the database backups:
 
 ```sh
-install -d -m 700 ~/jorgex-social-key
-docker compose cp api:/data/secret.key ~/jorgex-social-key/secret.key
+install -d -m 700 ~/cadence-key
+docker compose cp api:/data/secret.key ~/cadence-key/secret.key
 # move it to its secure place, then delete the local copy
 ```
 
@@ -788,7 +788,7 @@ post cannot be published. A file is deleted seven days after its post is publish
 after you upload it if no post uses it.
 
 ```sh
-docker compose exec -T api tar -C /data -cf - media > ~/jorgex-social-backups/media-$(date +%F-%H%M%S).tar
+docker compose exec -T api tar -C /data -cf - media > ~/cadence-backups/media-$(date +%F-%H%M%S).tar
 ```
 
 It fails with `Cannot stat` while nothing has been uploaded yet. Keep a copy of `.env` as well. It
@@ -797,7 +797,7 @@ can hold the webhook's app secret, so keep it with the key and not with the data
 ## Restore
 
 A restored database is the one of the day of the backup: it does not know what was published,
-answered, revoked or opted out of since. So `jorgex-social restore` leaves **every account with its
+answered, revoked or opted out of since. So `cadence restore` leaves **every account with its
 kill switch on**, and nothing is published or answered until you turn it off. No rule answers what
 was written before the restore, unless Meta's webhook notifies a comment late: it only gives the
 time of the notification. Every browser is signed out.
@@ -820,13 +820,13 @@ it.
 
    ```sh
    docker compose run --rm -T api sh -c 'umask 077 && cat > /data/secret.key' < secret.key
-   docker compose run --rm -T api tar -C /data -xf - < ~/jorgex-social-backups/<media>.tar
+   docker compose run --rm -T api tar -C /data -xf - < ~/cadence-backups/<media>.tar
    ```
 
 3. Restore the database:
 
    ```sh
-   docker compose run --rm -T api jorgex-social restore < ~/jorgex-social-backups/<backup>.db > ~/jorgex-social-backups/restore-report.json
+   docker compose run --rm -T api cadence restore < ~/cadence-backups/<backup>.db > ~/cadence-backups/restore-report.json
    ```
 
    The backup can be of this version or of an earlier one. The command checks it, migrates it and
@@ -837,12 +837,12 @@ it.
 
    | In the report | What to do |
    | --- | --- |
-   | `secret_key` | `problem` must be `null`. If not, put back the key the backup was made with (step 2). Without that key, run `migrate` if the file is missing, which creates a new one, then `enroll-totp`, and `connect-instagram` for each account in `unreadable_credentials`, each with `docker compose run --rm api jorgex-social`. `connect-instagram` works in the mode the service is in, simulation or real: leave the accounts of the other one for when you switch. |
+   | `secret_key` | `problem` must be `null`. If not, put back the key the backup was made with (step 2). Without that key, run `migrate` if the file is missing, which creates a new one, then `enroll-totp`, and `connect-instagram` for each account in `unreadable_credentials`, each with `docker compose run --rm api cadence`. `connect-instagram` works in the mode the service is in, simulation or real: leave the accounts of the other one for when you switch. |
    | `active_tokens`, `active_grants` | The ones you had revoked since the backup work again, and can even turn the switch off. Revoke them now with the commands below. |
 
    ```sh
-   docker compose run --rm api jorgex-social revoke-token --name <name>
-   docker compose run --rm api jorgex-social revoke-grant --id <id>
+   docker compose run --rm api cadence revoke-token --name <name>
+   docker compose run --rm api cadence revoke-grant --id <id>
    ```
 
    The operator's password and second factor are those of the backup too. If you changed them
@@ -852,7 +852,7 @@ it.
 
    ```sh
    docker compose up -d
-   docker compose exec api python -c "import sqlite3; print(*sqlite3.connect('/data/jorgex-social.db').execute('SELECT network, username, replies_polled_at FROM connections'), sep='\n')"
+   docker compose exec api python -c "import sqlite3; print(*sqlite3.connect('/data/cadence.db').execute('SELECT network, username, replies_polled_at FROM connections'), sep='\n')"
    ```
 
    Repeat the second command until each connected account of the mode the service is in shows a time
@@ -888,7 +888,7 @@ it.
    ```
 
    Scheduled posts whose time passed meanwhile go out if they are less than 30 minutes late
-   (`JORGEX_SOCIAL_PUBLISH_GRACE_MINUTES`), and fail as `missed_schedule` otherwise.
+   (`CADENCE_PUBLISH_GRACE_MINUTES`), and fail as `missed_schedule` otherwise.
 8. Once everything is right, delete the previous database, with the path in `previous_database`. If
    it was damaged, there can also be files with the same name ending in `-wal` and `-shm`:
 
@@ -937,6 +937,41 @@ publication in progress before exiting, so an upgrade or `docker compose down` c
 Each migration is applied whole or not at all, so if one is interrupted `api` runs it again when it
 restarts. You are responsible for keeping your installation updated.
 
+### From jorgex-social to Cadence
+
+Until January 2027 this project was called `jorgex-social`. Its settings, its command and its
+database file took the new name, and the old ones are not read: an installation upgraded as usual
+would start empty and in simulation. Do this once, in the directory you already have. Do not rename
+that directory, because Compose names the data volume after it.
+
+1. [Back up](#backups) with the earlier version still running, as its own INSTALL.md says, and then
+   stop it. A publication in progress can take up to 20 minutes:
+
+   ```sh
+   docker compose stop
+   ```
+
+2. Rename the settings in `.env`, get the new version, and rename the database in the volume:
+
+   ```sh
+   sed -i 's/JORGEX_SOCIAL_/CADENCE_/' .env
+   git pull
+   docker compose build
+   docker compose run --rm api sh -c 'for f in /data/jorgex-social.db*; do mv "$f" "/data/cadence.db${f#/data/jorgex-social.db}"; done'
+   ```
+
+3. Start it. `/health` must say the mode you had:
+
+   ```sh
+   docker compose up -d
+   curl http://127.0.0.1:8000/health
+   ```
+
+Posts, rules, API tokens and OAuth grants stay as they were, and tokens that start with `jxs_` keep
+working. You sign in to the web interface again. Scripts that run `jorgex-social` and the local MCP
+server's entry need the new names: `cadence`, `cadence-mcp`, `CADENCE_URL` and `CADENCE_TOKEN`. To go
+back to a version from before the change, also undo step 2.
+
 ## Rolling back
 
 An earlier version does not start on a database a newer one has migrated: its `migrate` stops with
@@ -961,7 +996,7 @@ in the same revision there is no such sign, so do this in any case.
    the one you ran before the last `git pull`:
 
    ```sh
-   git ls-tree --name-only <earlier> src/jorgex_social/migrations/versions/
+   git ls-tree --name-only <earlier> src/cadence/migrations/versions/
    ```
 
    It is the number the last file starts with, for example `0019`. `0014` is the earliest you can go
@@ -979,7 +1014,7 @@ in the same revision there is no such sign, so do this in any case.
    publish again a post that is already live. This must print `[]`:
 
    ```sh
-   docker compose run --rm api python -c "import sqlite3; print(sqlite3.connect('/data/jorgex-social.db').execute('SELECT id, status FROM posts WHERE status IN (\'publishing\', \'outcome_unknown\')').fetchall())"
+   docker compose run --rm api python -c "import sqlite3; print(sqlite3.connect('/data/cadence.db').execute('SELECT id, status FROM posts WHERE status IN (\'publishing\', \'outcome_unknown\')').fetchall())"
    ```
 
    If it lists any, run `docker compose up -d`, let the worker finish them or settle them yourself
@@ -987,11 +1022,11 @@ in the same revision there is no such sign, so do this in any case.
    [When a post does not go out on time](#when-a-post-does-not-go-out-on-time)), and go back to
    step 3.
 5. Undo the migrations. If the newer version ends in the same number as the earlier one
-   (`git ls-tree --name-only HEAD src/jorgex_social/migrations/versions/`), there is nothing to undo:
+   (`git ls-tree --name-only HEAD src/cadence/migrations/versions/`), there is nothing to undo:
    skip this step.
 
    ```sh
-   docker compose run --rm api jorgex-social downgrade 0019
+   docker compose run --rm api cadence downgrade 0019
    ```
 
    It prints the revision it left and the one it reached. It goes the whole way on a temporary copy
@@ -1013,7 +1048,7 @@ and `0018`:
 | `0020` | The end of each rule (`expires_at`). Active rules that had one are turned off. |
 | `0019` | When each account's comments and messages were last polled. |
 | `0018` | The AI label of every post. Scheduled posts with the label go back to draft. |
-| `0017` | Which account each API token and OAuth grant works on. Upgrading again binds them all to one account, so it refuses with more than one Instagram account, or while a token or grant in force works on the simulated account, even if it is the only one. Revoke those first, with `docker compose run --rm api jorgex-social revoke-token --name <name>` or `revoke-grant --id <id>`. |
+| `0017` | Which account each API token and OAuth grant works on. Upgrading again binds them all to one account, so it refuses with more than one Instagram account, or while a token or grant in force works on the simulated account, even if it is the only one. Revoke those first, with `docker compose run --rm api cadence revoke-token --name <name>` or `revoke-grant --id <id>`. |
 | `0016` | The account of each audit log entry. The kill switch becomes one for the installation, on if any account had it on. With no account at all, the `sign_in_password_accepted` incident is deleted. Run `connect-instagram` again afterwards: the earlier version may not open the stored credential. It refuses, with `UNIQUE constraint failed`, if posts of the simulated and the real account share an `idempotency_key`. |
 | `0015` | The trial setting of every reel. Scheduled trial reels go back to draft. |
 

@@ -15,19 +15,19 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from starlette.requests import Request
 
-from jorgex_social.access import operator
-from jorgex_social.access.models import Operator, OperatorSession
-from jorgex_social.access.tokens import create_token
-from jorgex_social.account import appearance, crypto, scope
-from jorgex_social.account.credential import seal
-from jorgex_social.account.models import ChannelIncident, Connection
-from jorgex_social.api import create_app
-from jorgex_social.cli import main
-from jorgex_social.clock import ManualClock
-from jorgex_social.publishing.models import Media, Post, PostItem, PublishAttempt
-from jorgex_social.replies.models import Delivery, Event, Rule
-from jorgex_social.stats.models import AccountSnapshot, PostSnapshot
-from jorgex_social.ui.routes import ACCOUNT_COOKIE, COOKIE, INVALID, cookie_is_secure
+from cadence.access import operator
+from cadence.access.models import Operator, OperatorSession
+from cadence.access.tokens import create_token
+from cadence.account import appearance, crypto, scope
+from cadence.account.credential import seal
+from cadence.account.models import ChannelIncident, Connection
+from cadence.api import create_app
+from cadence.cli import main
+from cadence.clock import ManualClock
+from cadence.publishing.models import Media, Post, PostItem, PublishAttempt
+from cadence.replies.models import Delivery, Event, Rule
+from cadence.stats.models import AccountSnapshot, PostSnapshot
+from cadence.ui.routes import ACCOUNT_COOKIE, COOKIE, INVALID, cookie_is_secure
 
 START = datetime(2026, 10, 30, 12, 0, 10, tzinfo=UTC)
 PASSWORD = "correct horse battery staple"
@@ -779,8 +779,8 @@ def test_login_form_body_is_capped(client):
 
 @pytest.fixture
 def cli_env(settings, monkeypatch):
-    monkeypatch.setenv("JORGEX_SOCIAL_DATABASE_PATH", str(settings.database_path))
-    monkeypatch.setenv("JORGEX_SOCIAL_SECRET_KEY_FILE", str(settings.secret_key_file))
+    monkeypatch.setenv("CADENCE_DATABASE_PATH", str(settings.database_path))
+    monkeypatch.setenv("CADENCE_SECRET_KEY_FILE", str(settings.secret_key_file))
     return settings
 
 
@@ -797,7 +797,7 @@ def test_cli_creates_the_operator_and_enrolls_totp(app, cli_env, monkeypatch, ca
     main(["enroll-totp"])
 
     out = capsys.readouterr().out
-    assert "otpauth://totp/jorgex-social:operator?secret=" + TOTP_SECRET in out
+    assert "otpauth://totp/Cadence:operator?secret=" + TOTP_SECRET in out
     with app.state.read_sessionmaker() as session:
         stored = session.scalar(select(Operator))
     assert TOTP_SECRET.encode() not in stored.totp_secret_encrypted
@@ -910,7 +910,7 @@ def test_password_checks_run_two_at_a_time_at_most(monkeypatch):
 
 
 def test_next_scheduled_is_ordered_and_limited_by_schedule_in_the_query(app, clock, sample):
-    from jorgex_social.publishing.api import next_scheduled
+    from cadence.publishing.api import next_scheduled
 
     with app.state.sessionmaker() as session, session.begin():
         # Created after the sample's post (due in a day) yet due sooner, and one due later.
@@ -1191,7 +1191,7 @@ NO_FILE = {"icon": ("", b"")}
 
 
 def save(client, *, files=None, **fields):
-    data = {"name": "Social", "name_highlight": "", "css": "", **fields}
+    data = {"name": "Cadence", "name_highlight": "", "css": "", **fields}
     return client.post(SETTINGS, data=data, files=files or NO_FILE, follow_redirects=False)
 
 
@@ -1269,7 +1269,7 @@ def test_a_foreign_origin_cannot_save(app, signed_in):
 def test_what_is_saved_shows_on_the_sign_in_page(app, signed_in):
     saved = save(
         signed_in,
-        name="  JorgeX Social ",
+        name="  AcmeX Social ",
         name_highlight="X",
         css="body { color: red; }",
         files={"icon": ("logo.png", PNG)},
@@ -1279,11 +1279,11 @@ def test_what_is_saved_shows_on_the_sign_in_page(app, signed_in):
     assert "Saved." in signed_in.get(saved.headers["location"]).text
     visitor = TestClient(app, base_url=LOCAL)
     page = visitor.get("/ui/login").text
-    assert 'Jorge<span class="accent">X</span> Social' in page
+    assert 'Acme<span class="accent">X</span> Social' in page
     assert '<img class="wordmark-icon" src="/ui/icon"' in page
     assert '<link rel="icon" href="/ui/icon">' in page
     assert page.index("/ui/static/style.css") < page.index('href="/ui/appearance.css"')
-    assert "<title>Sign in · JorgeX Social</title>" in page
+    assert "<title>Sign in · AcmeX Social</title>" in page
     css = visitor.get("/ui/appearance.css")
     assert css.text == "body { color: red; }"
     assert css.headers["content-type"].startswith("text/css")
@@ -1294,11 +1294,10 @@ def test_what_is_saved_shows_on_the_sign_in_page(app, signed_in):
     )
 
 
-def test_the_default_name_replaces_any_brand(app, signed_in):
+def test_the_default_name_shows_until_one_is_saved(app, signed_in):
     for page in (TestClient(app, base_url=LOCAL).get("/ui/login").text, signed_in.get("/ui/").text):
         assert "<title>" in page
-        assert "· Social</title>" in page
-        assert "Jorge" not in page
+        assert "· Cadence</title>" in page
         assert 'class="accent"' not in page
 
 
@@ -1384,7 +1383,7 @@ def test_anything_else_is_refused_and_the_form_keeps_what_was_entered(signed_in,
     assert "The icon must be a PNG, ICO or SVG file." in refused.text
     assert 'value="Kept"' in refused.text
     assert "a { color: red; }</textarea>" in refused.text
-    assert "· Social</title>" in refused.text  # nothing saved
+    assert "· Cadence</title>" in refused.text  # nothing saved
     assert refused.headers["content-security-policy"].startswith("default-src 'none'")
 
 
@@ -1466,7 +1465,7 @@ def test_only_the_first_occurrence_is_highlighted(app, signed_in):
 
 @pytest.mark.parametrize(
     ("name", "highlight"),
-    [("JorgeX", "x"), ("JorgeX", "Y"), ("Social", " Social")],
+    [("AcmeX", "x"), ("AcmeX", "Y"), ("Social", " Social")],
 )
 def test_a_highlight_not_in_the_name_is_refused(signed_in, name, highlight):
     refused = save(signed_in, name=name, name_highlight=highlight)
@@ -1477,7 +1476,7 @@ def test_a_highlight_not_in_the_name_is_refused(signed_in, name, highlight):
 
 
 def test_the_form_can_change_name_and_highlight_together(signed_in):
-    save(signed_in, name="JorgeX", name_highlight="X")
+    save(signed_in, name="AcmeX", name_highlight="X")
 
     assert save(signed_in, name="Acme", name_highlight="me").status_code == 303
 
@@ -1517,7 +1516,7 @@ def test_reset_returns_the_defaults_and_audits_without_content(app, signed_in):
     assert save(signed_in, reset="1", name="").status_code == 303
 
     visitor = TestClient(app, base_url=LOCAL)
-    assert "· Social</title>" in visitor.get("/ui/login").text
+    assert "· Cadence</title>" in visitor.get("/ui/login").text
     assert visitor.get("/ui/appearance.css").text == ""
     assert visitor.get("/ui/icon").content == default
     entries = appearance_audit(app)
@@ -1564,7 +1563,7 @@ def test_the_sign_in_page_survives_an_unreadable_setting(app, client, caplog):
     response = client.get("/ui/login")
 
     assert response.status_code == 200
-    assert "· Social</title>" in response.text
+    assert "· Cadence</title>" in response.text
     assert "could not read the product name" in caplog.text
 
 
@@ -1681,7 +1680,7 @@ def test_cli_reset_appearance_recovers_and_audits(app, signed_in, cli_env, capsy
 
     assert json.loads(capsys.readouterr().out) == {"reset": ["name", "css"]}
     visitor = TestClient(app, base_url=LOCAL)
-    assert "· Social</title>" in visitor.get("/ui/login").text
+    assert "· Cadence</title>" in visitor.get("/ui/login").text
     assert visitor.get("/ui/appearance.css").text == ""
     (actor, detail) = appearance_audit(app)[-1]
     assert (actor, json.loads(detail)) == ("operator", {"changed": ["name", "css"]})
@@ -1711,7 +1710,7 @@ def test_a_failed_sign_in_reads_nothing_on_the_event_loop(app, client, clock, mo
     response = log_in(client, clock, password="wrong password!!")
 
     assert response.status_code == 401
-    assert "· Social</title>" in response.text
+    assert "· Cadence</title>" in response.text
     assert on_the_loop == []
 
 

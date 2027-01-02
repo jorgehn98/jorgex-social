@@ -3,7 +3,7 @@ from dataclasses import replace
 import pytest
 from fastapi.testclient import TestClient
 
-from jorgex_social.api import create_app
+from cadence.api import create_app
 
 
 def test_health_reports_ok_and_simulation(client):

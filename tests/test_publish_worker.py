@@ -5,14 +5,14 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import event, select, text
 
-from jorgex_social.access.tokens import create_token
-from jorgex_social.account import kill_switch, scope
-from jorgex_social.account.connection import ConnectionTask, watch_posts
-from jorgex_social.account.models import AuditEntry, ChannelIncident, Connection
-from jorgex_social.api import create_app
-from jorgex_social.clock import ManualClock
-from jorgex_social.instagram.client import InstagramClient
-from jorgex_social.instagram.errors import (
+from cadence.access.tokens import create_token
+from cadence.account import kill_switch, scope
+from cadence.account.connection import ConnectionTask, watch_posts
+from cadence.account.models import AuditEntry, ChannelIncident, Connection
+from cadence.api import create_app
+from cadence.clock import ManualClock
+from cadence.instagram.client import InstagramClient
+from cadence.instagram.errors import (
     AccountRestricted,
     AuthError,
     CredentialUnavailable,
@@ -20,24 +20,24 @@ from jorgex_social.instagram.errors import (
     Refused,
     Unavailable,
 )
-from jorgex_social.instagram.fake import FakeInstagram
-from jorgex_social.instagram.types import (
+from cadence.instagram.fake import FakeInstagram
+from cadence.instagram.types import (
     ContainerKind,
     ContainerRequest,
     ContainerStatus,
     ProductType,
 )
-from jorgex_social.instagram.types import Media as PublishedMedia
-from jorgex_social.publishing import worker
-from jorgex_social.publishing.models import Media, Post
-from jorgex_social.publishing.worker import (
+from cadence.instagram.types import Media as PublishedMedia
+from cadence.publishing import worker
+from cadence.publishing.models import Media, Post
+from cadence.publishing.worker import (
     LONGEST_ATTEMPT,
     STALE_ATTEMPT,
     PublishTask,
     PurgeTask,
 )
-from jorgex_social.stats.models import PostSnapshot
-from jorgex_social.stats.snapshots import SnapshotTask
+from cadence.stats.models import PostSnapshot
+from cadence.stats.snapshots import SnapshotTask
 
 START = datetime(2026, 10, 29, 12, tzinfo=UTC)
 JPEG = b"\xff\xd8\xff\xe0" + b"j" * 64
@@ -1867,7 +1867,7 @@ def test_a_second_worker_does_not_republish_a_long_carousel_in_progress(
 
 
 def test_an_attempt_closed_by_someone_else_is_left_alone(api, task, sessions, ig, clock):
-    from jorgex_social.publishing.models import AttemptResult, PublishAttempt
+    from cadence.publishing.models import AttemptResult, PublishAttempt
 
     post_id = api.post()
     api.publish_now(post_id)
@@ -1938,7 +1938,7 @@ def test_stale_attempt_and_manual_resolution_revoke_public_urls(
     ig.fail_next("publish", Unavailable("502"))
     task.publish_due(sessions)
     with sessions() as session, session.begin():
-        from jorgex_social.publishing.media import issue_url
+        from cadence.publishing.media import issue_url
 
         for media in session.scalars(select(Media)):
             issue_url(media, clock.now())
@@ -2246,7 +2246,7 @@ def test_a_post_live_without_its_caption_stays_published_and_is_not_sent_again(
 
 
 def test_worker_transitions_are_audited_as_system(api, task, sessions, ig):
-    from jorgex_social.account.models import AuditEntry
+    from cadence.account.models import AuditEntry
 
     published_id, refused_id = api.post(), api.post()
     api.publish_now(published_id)
@@ -2266,7 +2266,7 @@ def test_worker_transitions_are_audited_as_system(api, task, sessions, ig):
 
 
 def test_unreadable_credential_starts_no_attempt(api, task, sessions, ig, requests):
-    from jorgex_social.instagram.errors import CredentialUnavailable
+    from cadence.instagram.errors import CredentialUnavailable
 
     post_id = api.post()
     api.publish_now(post_id)
@@ -2284,7 +2284,7 @@ def test_unreadable_credential_starts_no_attempt(api, task, sessions, ig, reques
 def test_credential_lost_mid_attempt_fails_the_post_without_leaving_it_stuck(
     api, task, sessions, ig, publishes
 ):
-    from jorgex_social.instagram.errors import CredentialUnavailable
+    from cadence.instagram.errors import CredentialUnavailable
 
     post_id = api.post()
     api.publish_now(post_id)

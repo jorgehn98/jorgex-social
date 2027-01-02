@@ -1,7 +1,7 @@
 import threading
 
-from jorgex_social.db import make_engine, make_sessionmaker
-from jorgex_social.worker import run, run_once
+from cadence.db import make_engine, make_sessionmaker
+from cadence.worker import run, run_once
 
 
 def test_a_failing_task_does_not_stop_the_others(settings):

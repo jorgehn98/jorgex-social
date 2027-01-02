@@ -1,6 +1,6 @@
 import pytest
 
-from jorgex_social.config import Settings
+from cadence.config import Settings
 
 
 def test_defaults_to_simulation():
@@ -10,9 +10,9 @@ def test_defaults_to_simulation():
 def test_reads_environment():
     settings = Settings.from_env(
         {
-            "JORGEX_SOCIAL_DATABASE_PATH": "/data/x.db",
-            "JORGEX_SOCIAL_SIMULATION": "false",
-            "JORGEX_SOCIAL_API_DOCS": "true",
+            "CADENCE_DATABASE_PATH": "/data/x.db",
+            "CADENCE_SIMULATION": "false",
+            "CADENCE_API_DOCS": "true",
         }
     )
 
@@ -23,15 +23,15 @@ def test_reads_environment():
 
 def test_rejects_ambiguous_flag():
     with pytest.raises(ValueError):
-        Settings.from_env({"JORGEX_SOCIAL_SIMULATION": "maybe"})
+        Settings.from_env({"CADENCE_SIMULATION": "maybe"})
 
 
 def test_reads_publishing_settings():
     settings = Settings.from_env(
         {
-            "JORGEX_SOCIAL_MEDIA_DIR": "/data/media",
-            "JORGEX_SOCIAL_PUBLIC_URL": "https://social.example.com/",
-            "JORGEX_SOCIAL_PUBLISH_GRACE_MINUTES": "45",
+            "CADENCE_MEDIA_DIR": "/data/media",
+            "CADENCE_PUBLIC_URL": "https://social.example.com/",
+            "CADENCE_PUBLISH_GRACE_MINUTES": "45",
         }
     )
 
@@ -45,12 +45,12 @@ def test_reads_reply_settings():
     defaults = Settings.from_env({})
     settings = Settings.from_env(
         {
-            "JORGEX_SOCIAL_REPLY_POLL_SECONDS": "60",
-            "JORGEX_SOCIAL_HOURLY_PRIVATE_REPLY_CAP": "50",
-            "JORGEX_SOCIAL_HOURLY_PUBLIC_REPLY_CAP": "5",
-            "JORGEX_SOCIAL_REPLIES_PER_MINUTE": "3",
-            "JORGEX_SOCIAL_RETENTION_DAYS": "30",
-            "JORGEX_SOCIAL_REPLY_COOLDOWN_MINUTES": "15",
+            "CADENCE_REPLY_POLL_SECONDS": "60",
+            "CADENCE_HOURLY_PRIVATE_REPLY_CAP": "50",
+            "CADENCE_HOURLY_PUBLIC_REPLY_CAP": "5",
+            "CADENCE_REPLIES_PER_MINUTE": "3",
+            "CADENCE_RETENTION_DAYS": "30",
+            "CADENCE_REPLY_COOLDOWN_MINUTES": "15",
         }
     )
     assert (defaults.reply_cooldown_minutes, settings.reply_cooldown_minutes) == (60, 15)
@@ -81,8 +81,8 @@ def test_reads_reply_settings():
     ("env", "expected"),
     [
         ({}, ("stop", "unsubscribe", "baja")),
-        ({"JORGEX_SOCIAL_OPT_OUT_WORDS": " Halt , ,no more,"}, ("Halt", "no more")),
-        ({"JORGEX_SOCIAL_OPT_OUT_WORDS": ""}, ()),
+        ({"CADENCE_OPT_OUT_WORDS": " Halt , ,no more,"}, ("Halt", "no more")),
+        ({"CADENCE_OPT_OUT_WORDS": ""}, ()),
     ],
 )
 def test_reads_opt_out_words(env, expected):
@@ -91,16 +91,16 @@ def test_reads_opt_out_words(env, expected):
 
 def test_retention_must_outlast_the_private_reply_window():
     with pytest.raises(ValueError, match="at least 8"):
-        Settings.from_env({"JORGEX_SOCIAL_RETENTION_DAYS": "7"})
-    assert Settings.from_env({"JORGEX_SOCIAL_RETENTION_DAYS": "8"}).retention_days == 8
+        Settings.from_env({"CADENCE_RETENTION_DAYS": "7"})
+    assert Settings.from_env({"CADENCE_RETENTION_DAYS": "8"}).retention_days == 8
 
 
 def test_reads_webhook_settings_and_keeps_secrets_out_of_repr():
     settings = Settings.from_env(
         {
-            "JORGEX_SOCIAL_WEBHOOK_VERIFY_TOKEN": " verify-QZX ",
-            "JORGEX_SOCIAL_META_APP_SECRET": "secret-QZX",
-            "JORGEX_SOCIAL_HUMAN_PAUSE_MINUTES": "45",
+            "CADENCE_WEBHOOK_VERIFY_TOKEN": " verify-QZX ",
+            "CADENCE_META_APP_SECRET": "secret-QZX",
+            "CADENCE_HUMAN_PAUSE_MINUTES": "45",
         }
     )
 
@@ -114,9 +114,9 @@ def test_reads_webhook_settings_and_keeps_secrets_out_of_repr():
     "env",
     [
         {},
-        {"JORGEX_SOCIAL_WEBHOOK_VERIFY_TOKEN": "t"},
-        {"JORGEX_SOCIAL_META_APP_SECRET": "s"},
-        {"JORGEX_SOCIAL_WEBHOOK_VERIFY_TOKEN": " ", "JORGEX_SOCIAL_META_APP_SECRET": "s"},
+        {"CADENCE_WEBHOOK_VERIFY_TOKEN": "t"},
+        {"CADENCE_META_APP_SECRET": "s"},
+        {"CADENCE_WEBHOOK_VERIFY_TOKEN": " ", "CADENCE_META_APP_SECRET": "s"},
     ],
 )
 def test_the_webhook_needs_both_secrets(env):
@@ -127,9 +127,9 @@ def test_reads_exposure_settings():
     defaults = Settings.from_env({})
     settings = Settings.from_env(
         {
-            "JORGEX_SOCIAL_FORWARDED_ALLOW_IPS": "172.30.0.1",
-            "JORGEX_SOCIAL_LOGIN_LIMIT_PER_MINUTE": "3",
-            "JORGEX_SOCIAL_LOGIN_LIMIT_PER_HOUR": "10",
+            "CADENCE_FORWARDED_ALLOW_IPS": "172.30.0.1",
+            "CADENCE_LOGIN_LIMIT_PER_MINUTE": "3",
+            "CADENCE_LOGIN_LIMIT_PER_HOUR": "10",
         }
     )
 
@@ -142,7 +142,7 @@ def test_reads_exposure_settings():
 def test_a_login_limit_of_zero_is_refused():
     # Zero would refuse every sign-in, the operator's included.
     with pytest.raises(ValueError, match="at least 1"):
-        Settings.from_env({"JORGEX_SOCIAL_LOGIN_LIMIT_PER_HOUR": "0"})
+        Settings.from_env({"CADENCE_LOGIN_LIMIT_PER_HOUR": "0"})
 
 
 @pytest.mark.parametrize(
@@ -151,12 +151,12 @@ def test_a_login_limit_of_zero_is_refused():
 @pytest.mark.parametrize("value", ["0", "-1"])
 def test_a_reply_limit_below_one_is_refused(name, value):
     # Zero would silently stop the replies it limits.
-    with pytest.raises(ValueError, match=f"JORGEX_SOCIAL_{name} must be at least 1"):
-        Settings.from_env({f"JORGEX_SOCIAL_{name}": value})
+    with pytest.raises(ValueError, match=f"CADENCE_{name} must be at least 1"):
+        Settings.from_env({f"CADENCE_{name}": value})
 
 
 def test_oauth_redirect_uris_are_https_only():
-    listed = {"JORGEX_SOCIAL_OAUTH_REDIRECT_URIS": "https://a.example/cb, https://b.example/cb"}
+    listed = {"CADENCE_OAUTH_REDIRECT_URIS": "https://a.example/cb, https://b.example/cb"}
 
     assert Settings.from_env({}).oauth_redirect_uris == ()
     assert Settings.from_env(listed).oauth_redirect_uris == (
@@ -164,10 +164,10 @@ def test_oauth_redirect_uris_are_https_only():
         "https://b.example/cb",
     )
     # As the SDK parses what a client registers.
-    loose = {"JORGEX_SOCIAL_OAUTH_REDIRECT_URIS": "HTTPS://A.Example:443/cb, https://b.example"}
+    loose = {"CADENCE_OAUTH_REDIRECT_URIS": "HTTPS://A.Example:443/cb, https://b.example"}
     assert Settings.from_env(loose).oauth_redirect_uris == (
         "https://a.example/cb",
         "https://b.example",
     )
     with pytest.raises(ValueError, match="https URIs only"):
-        Settings.from_env({"JORGEX_SOCIAL_OAUTH_REDIRECT_URIS": "http://a.example/cb"})
+        Settings.from_env({"CADENCE_OAUTH_REDIRECT_URIS": "http://a.example/cb"})

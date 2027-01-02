@@ -6,20 +6,20 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import event, select
 
-from jorgex_social.access.tokens import create_token
-from jorgex_social.account import scope
-from jorgex_social.account.connection import ConnectionTask
-from jorgex_social.account.models import AuditEntry, Connection
-from jorgex_social.api import create_app
-from jorgex_social.clock import ManualClock
-from jorgex_social.instagram.errors import Unavailable
-from jorgex_social.instagram.fake import FakeInstagram
-from jorgex_social.instagram.types import ContainerKind, ContainerRequest
-from jorgex_social.publishing.models import Post
-from jorgex_social.publishing.worker import PublishTask
-from jorgex_social.replies.models import Delivery, Event, Rule
-from jorgex_social.replies.rules import bind_to_published, first_match
-from jorgex_social.replies.task import ReplyTask
+from cadence.access.tokens import create_token
+from cadence.account import scope
+from cadence.account.connection import ConnectionTask
+from cadence.account.models import AuditEntry, Connection
+from cadence.api import create_app
+from cadence.clock import ManualClock
+from cadence.instagram.errors import Unavailable
+from cadence.instagram.fake import FakeInstagram
+from cadence.instagram.types import ContainerKind, ContainerRequest
+from cadence.publishing.models import Post
+from cadence.publishing.worker import PublishTask
+from cadence.replies.models import Delivery, Event, Rule
+from cadence.replies.rules import bind_to_published, first_match
+from cadence.replies.task import ReplyTask
 
 START = datetime(2026, 10, 29, 12, tzinfo=UTC)
 JPEG = b"\xff\xd8\xff\xe0" + b"j" * 64

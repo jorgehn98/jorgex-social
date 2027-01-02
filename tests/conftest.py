@@ -1,16 +1,16 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from jorgex_social.account import scope
-from jorgex_social.api import create_app
-from jorgex_social.cli import migrate
-from jorgex_social.config import Settings
+from cadence.account import scope
+from cadence.api import create_app
+from cadence.cli import migrate
+from cadence.config import Settings
 
 
 @pytest.fixture
 def settings(tmp_path) -> Settings:
     settings = Settings(
-        database_path=tmp_path / "jorgex_social.db",
+        database_path=tmp_path / "cadence.db",
         media_dir=tmp_path / "media",
         secret_key_file=tmp_path / "secret.key",
     )

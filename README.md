@@ -1,4 +1,4 @@
-# jorgex-social
+# Cadence
 
 Self-hosted, agent-first tool for your own Instagram professional accounts: schedule and publish
 posts, keep insights history, and reply to comments and direct messages by rules. Everything is
@@ -63,7 +63,7 @@ and never calls Meta.
 ## Install
 
 ```sh
-git clone <repository-url> jorgex-social && cd jorgex-social
+git clone <repository-url> cadence && cd cadence
 cp .env.example .env
 docker compose up -d --build
 curl http://127.0.0.1:8000/health      # {"status":"ok","simulation":true}
@@ -89,13 +89,13 @@ Requires Python 3.14 and [uv](https://docs.astral.sh/uv/).
 
 ```sh
 uv sync
-uv run jorgex-social migrate
-uv run jorgex-social connect-instagram   # simulation: the fake account takes any placeholder token
-uv run jorgex-social create-token --name my-agent --account simulated_account \
+uv run cadence migrate
+uv run cadence connect-instagram   # simulation: the fake account takes any placeholder token
+uv run cadence create-token --name my-agent --account simulated_account \
   --grant posts=write --grant stats=read
-uv run jorgex-social create-operator && uv run jorgex-social enroll-totp   # for /ui
-uv run jorgex-social serve        # API on http://127.0.0.1:8000, docs at /docs, web interface at /ui
-uv run jorgex-social worker       # background worker
+uv run cadence create-operator && uv run cadence enroll-totp   # for /ui
+uv run cadence serve        # API on http://127.0.0.1:8000, docs at /docs, web interface at /ui
+uv run cadence worker       # background worker
 uv run pytest
 uv run ruff check . && uv run ruff format --check .
 ```
@@ -105,13 +105,13 @@ nothing of any other: connect every account you own and create one token per acc
 Connecting the same account again refreshes its credential; the posts, rules and tokens it already
 has stay as they are.
 
-Configuration comes from `JORGEX_SOCIAL_*` environment variables; see `.env.example`. A fresh install runs
+Configuration comes from `CADENCE_*` environment variables; see `.env.example`. A fresh install runs
 in simulation mode and never calls Meta.
 
-To go live, set `JORGEX_SOCIAL_SIMULATION=false` and connect each of your own accounts with
-`uv run jorgex-social connect-instagram`, which reads a long-lived Instagram token from standard input
+To go live, set `CADENCE_SIMULATION=false` and connect each of your own accounts with
+`uv run cadence connect-instagram`, which reads a long-lived Instagram token from standard input
 without echoing it (`--token` arguments would end up in the shell history, so there is none). The token
-is stored encrypted with AES-GCM under the key in `JORGEX_SOCIAL_SECRET_KEY_FILE`, which `migrate`
+is stored encrypted with AES-GCM under the key in `CADENCE_SECRET_KEY_FILE`, which `migrate`
 creates with mode 600. Back that key up separately from the database. The worker renews each token
 before it expires, and `GET /v1/account` reports the connection status, open incidents and the kill
 switch of the token's account. If Instagram reports an account as restricted, that account's kill
@@ -124,10 +124,10 @@ With a public URL, the service itself is an MCP server at `/mcp`: an agent conne
 URL and signs in through OAuth, with the operator's consent (see
 [Remote MCP](INSTALL.md#remote-mcp)). The rest of this section is the local alternative.
 
-`jorgex-social-mcp` is a thin MCP server (stdio) that runs on the agent's machine and turns each
+`cadence-mcp` is a thin MCP server (stdio) that runs on the agent's machine and turns each
 tool into one call to the REST API. It runs from a clone of this repository (`uv sync`;
-the package is not on PyPI) and needs two environment variables: `JORGEX_SOCIAL_URL`, the base URL
-of the API, and `JORGEX_SOCIAL_TOKEN`, an API token created with `create-token`. At startup it reads
+the package is not on PyPI) and needs two environment variables: `CADENCE_URL`, the base URL
+of the API, and `CADENCE_TOKEN`, an API token created with `create-token`. At startup it reads
 the token's permissions from `GET /v1/token` and exposes only the tools that token can use; the API
 still checks every call. API errors reach the agent as they come, with their stable `code`.
 
@@ -136,12 +136,12 @@ Most agent clients take a JSON entry like this one (the exact file and key depen
 ```json
 {
   "mcpServers": {
-    "jorgex-social": {
+    "cadence": {
       "command": "uv",
-      "args": ["run", "--directory", "/path/to/jorgex-social", "jorgex-social-mcp"],
+      "args": ["run", "--directory", "/path/to/cadence", "cadence-mcp"],
       "env": {
-        "JORGEX_SOCIAL_URL": "http://localhost:8000",
-        "JORGEX_SOCIAL_TOKEN": "jxs_your_token_here"
+        "CADENCE_URL": "http://localhost:8000",
+        "CADENCE_TOKEN": "cad_your_token_here"
       }
     }
   }
@@ -163,6 +163,6 @@ MIT. See `LICENSE`.
 
 The web interface ships the Outfit, Inter and JetBrains Mono fonts, which are not under MIT: each is
 licensed under the SIL Open Font License 1.1, whose text is next to the font files in
-`src/jorgex_social/ui/static/fonts/`.
+`src/cadence/ui/static/fonts/`.
 
 Dependencies are installed from PyPI and keep their own licenses.

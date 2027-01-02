@@ -1,4 +1,4 @@
-"""`jorgex-social restore`: what a restored database does not know must not be published, answered
+"""`cadence restore`: what a restored database does not know must not be published, answered
 or trusted again by itself (cli.cmd_restore, restore.py)."""
 
 import fcntl
@@ -15,25 +15,25 @@ import pyotp
 import pytest
 from sqlalchemy import select
 
-from jorgex_social import restore as in_place
-from jorgex_social.access import operator
-from jorgex_social.access.models import OperatorSession
-from jorgex_social.access.tokens import create_token, hash_token, revoke_token
-from jorgex_social.account import crypto, scope
-from jorgex_social.account.credential import seal
-from jorgex_social.account.models import AuditEntry, Connection
-from jorgex_social.api import create_app
-from jorgex_social.cli import acquire_worker_lock, main, migrate
-from jorgex_social.clock import ManualClock
-from jorgex_social.instagram.errors import Unavailable
-from jorgex_social.instagram.fake import FakeInstagram
-from jorgex_social.instagram.types import ContainerKind, ContainerRequest
-from jorgex_social.publishing.media import issue_url
-from jorgex_social.publishing.models import Media, Post, PublishAttempt
-from jorgex_social.publishing.worker import PublishTask
-from jorgex_social.replies.models import Conversation, Delivery
-from jorgex_social.replies.rules import bind_to_published
-from jorgex_social.replies.task import ReplyTask
+from cadence import restore as in_place
+from cadence.access import operator
+from cadence.access.models import OperatorSession
+from cadence.access.tokens import create_token, hash_token, revoke_token
+from cadence.account import crypto, scope
+from cadence.account.credential import seal
+from cadence.account.models import AuditEntry, Connection
+from cadence.api import create_app
+from cadence.cli import acquire_worker_lock, main, migrate
+from cadence.clock import ManualClock
+from cadence.instagram.errors import Unavailable
+from cadence.instagram.fake import FakeInstagram
+from cadence.instagram.types import ContainerKind, ContainerRequest
+from cadence.publishing.media import issue_url
+from cadence.publishing.models import Media, Post, PublishAttempt
+from cadence.publishing.worker import PublishTask
+from cadence.replies.models import Conversation, Delivery
+from cadence.replies.rules import bind_to_published
+from cadence.replies.task import ReplyTask
 
 NOW = datetime(2026, 10, 29, 12, tzinfo=UTC)
 CAPTION = "A photo #ai"
@@ -79,8 +79,8 @@ def env(settings, monkeypatch, clock):
         ("SECRET_KEY_FILE", settings.secret_key_file),
         ("MEDIA_DIR", settings.media_dir),
     ):
-        monkeypatch.setenv(f"JORGEX_SOCIAL_{name}", str(value))
-    monkeypatch.setattr("jorgex_social.cli.SystemClock", lambda: clock)
+        monkeypatch.setenv(f"CADENCE_{name}", str(value))
+    monkeypatch.setattr("cadence.cli.SystemClock", lambda: clock)
 
 
 def backup_of(settings) -> bytes:
@@ -172,7 +172,7 @@ def test_restore_brings_the_backup_back_and_keeps_what_was_there(settings, sessi
     with sessions() as session:
         assert session.scalars(select(Post.id)).all() == ["before"]
     [kept] = files(settings) - there
-    assert kept == "jorgex_social.db.before-restore-20261029-120000"
+    assert kept == "cadence.db.before-restore-20261029-120000"
     kept = settings.database_path.with_name(kept)
     assert report["previous_database"] == str(kept)
     assert report["previous_database_damaged"] is False
@@ -274,7 +274,7 @@ def _broken(settings) -> bytes:
         (lambda _: b"", "nothing arrived on standard input"),
         (lambda _: b"-- a dump\n" * 1000, "not a SQLite database"),
         (_broken, "malformed|is damaged"),
-        (_other_database, "not a database of jorgex-social"),
+        (_other_database, "not a database of Cadence"),
         (_newer, "9999.*newer version"),
     ],
 )
@@ -305,7 +305,7 @@ def test_restore_holds_the_migration_lock_to_the_end(settings, app, monkeypatch,
     original = in_place.put_in_place
 
     def put_in_place(*args):
-        with settings.database_path.with_name("jorgex_social.db.migrate.lock").open("a") as other:
+        with settings.database_path.with_name("cadence.db.migrate.lock").open("a") as other:
             try:
                 fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 held.append(False)
@@ -352,7 +352,7 @@ def test_restore_with_no_room_changes_nothing(settings, app, env):
         [
             sys.executable,
             "-c",
-            "import resource; from jorgex_social.cli import main;"
+            "import resource; from cadence.cli import main;"
             f"resource.setrlimit(resource.RLIMIT_FSIZE, ({limit}, {limit}));"
             "main(['restore'])",
         ],
@@ -448,7 +448,7 @@ def test_a_failure_once_a_damaged_database_is_aside_says_so(settings, app, resto
         patched.setattr("pathlib.Path.replace", no_replace)
         restore(data)
 
-    kept = settings.database_path.with_name("jorgex_social.db.before-restore-20261029-120000")
+    kept = settings.database_path.with_name("cadence.db.before-restore-20261029-120000")
     assert kept.read_bytes() == b"\0" * 8192
     assert not settings.database_path.exists()
     assert "the disk is gone" in str(failed.value) and str(kept) in str(failed.value)

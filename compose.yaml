@@ -4,16 +4,16 @@
 
 x-service: &service
   build: .
-  image: jorgex-social:local
+  image: cadence:local
   env_file: .env
   environment:
-    JORGEX_SOCIAL_DATABASE_PATH: /data/jorgex-social.db
-    JORGEX_SOCIAL_MEDIA_DIR: /data/media
-    JORGEX_SOCIAL_SECRET_KEY_FILE: /data/secret.key
+    CADENCE_DATABASE_PATH: /data/cadence.db
+    CADENCE_MEDIA_DIR: /data/media
+    CADENCE_SECRET_KEY_FILE: /data/secret.key
     # The reverse proxy on the host reaches the service from this network's gateway (below), so
     # that is the one peer whose X-Forwarded-For is believed: the client address the sign-in
     # limit counts. The SSH tunnel arrives from the gateway too, and adds no such header.
-    JORGEX_SOCIAL_FORWARDED_ALLOW_IPS: ${JORGEX_SOCIAL_DOCKER_GATEWAY:-172.30.250.1}
+    CADENCE_FORWARDED_ALLOW_IPS: ${CADENCE_DOCKER_GATEWAY:-172.30.250.1}
   volumes:
     - data:/data
   # A real PID 1 (tini) forwards signals; without it, a SIGTERM that arrives while Python is still
@@ -38,14 +38,14 @@ services:
     <<: *service
     # Migrations run here, before the server starts; the worker only starts once this service
     # is healthy, so the two never migrate at the same time.
-    command: ["sh", "-c", "jorgex-social migrate && exec jorgex-social serve --host 0.0.0.0"]
+    command: ["sh", "-c", "cadence migrate && exec cadence serve --host 0.0.0.0"]
     # Loopback only: put a reverse proxy with HTTPS in front (see README).
     ports:
       - "127.0.0.1:8000:8000"
 
   worker:
     <<: *service
-    command: ["jorgex-social", "worker"]
+    command: ["cadence", "worker"]
     # restart: when Compose recreates or restarts `api` (an upgrade), it stops this worker first
     # and starts it again once the new `api` has migrated and is healthy. Only one worker may run:
     # it holds a file lock next to the database, and a second one exits and restarts in a loop.
@@ -57,7 +57,7 @@ services:
     # worker or polls that keep failing. Docker does not restart it for that; it is for whatever
     # watches the containers. The image's own healthcheck asks the API, which is not here.
     healthcheck:
-      test: ["CMD", "jorgex-social", "worker-health"]
+      test: ["CMD", "cadence", "worker-health"]
       interval: 1m
       timeout: 30s
       start_period: 5m
@@ -77,5 +77,5 @@ networks:
     # network you already have, set both variables in .env (the gateway inside the subnet).
     ipam:
       config:
-        - subnet: ${JORGEX_SOCIAL_DOCKER_SUBNET:-172.30.250.0/24}
-          gateway: ${JORGEX_SOCIAL_DOCKER_GATEWAY:-172.30.250.1}
+        - subnet: ${CADENCE_DOCKER_SUBNET:-172.30.250.0/24}
+          gateway: ${CADENCE_DOCKER_GATEWAY:-172.30.250.1}

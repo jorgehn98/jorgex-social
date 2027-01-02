@@ -11,29 +11,29 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select
 
-from jorgex_social.access.tokens import create_token
-from jorgex_social.account import kill_switch, scope
-from jorgex_social.account.connection import ConnectionTask
-from jorgex_social.account.models import ChannelIncident, Connection
-from jorgex_social.api import create_app
-from jorgex_social.clock import ManualClock
-from jorgex_social.instagram import Clients
-from jorgex_social.instagram.errors import (
+from cadence.access.tokens import create_token
+from cadence.account import kill_switch, scope
+from cadence.account.connection import ConnectionTask
+from cadence.account.models import ChannelIncident, Connection
+from cadence.api import create_app
+from cadence.clock import ManualClock
+from cadence.instagram import Clients
+from cadence.instagram.errors import (
     AccountRestricted,
     CredentialUnavailable,
     Refused,
     Unavailable,
 )
-from jorgex_social.instagram.fake import FakeInstagram
-from jorgex_social.instagram.types import ContainerKind, ContainerRequest
-from jorgex_social.publishing.models import Post
-from jorgex_social.publishing.worker import PublishTask
-from jorgex_social.replies.models import Delivery, Event
-from jorgex_social.replies.rules import Rule
-from jorgex_social.replies.task import ReplyTask
-from jorgex_social.stats.models import PostSnapshot
-from jorgex_social.stats.snapshots import SnapshotTask
-from jorgex_social.worker import AccountTasks, run_once
+from cadence.instagram.fake import FakeInstagram
+from cadence.instagram.types import ContainerKind, ContainerRequest
+from cadence.publishing.models import Post
+from cadence.publishing.worker import PublishTask
+from cadence.replies.models import Delivery, Event
+from cadence.replies.rules import Rule
+from cadence.replies.task import ReplyTask
+from cadence.stats.models import PostSnapshot
+from cadence.stats.snapshots import SnapshotTask
+from cadence.worker import AccountTasks, run_once
 
 START = datetime(2026, 10, 30, 12, tzinfo=UTC)
 JPEG = b"\xff\xd8\xff\xe0" + b"j" * 64
@@ -648,7 +648,7 @@ def test_the_client_of_an_account_that_is_gone_is_forgotten(sessions, settings, 
 def test_the_worker_says_once_that_it_has_no_account_to_work_on(sessions, clock, caplog):
     """An installation with no account yet waits quietly: one line, not one per pass every ten
     seconds."""
-    caplog.set_level(logging.INFO, logger="jorgex_social.worker")
+    caplog.set_level(logging.INFO, logger="cadence.worker")
     runner = AccountTasks(lambda sessions: [], lambda connection: [], clock)
 
     runner(sessions)

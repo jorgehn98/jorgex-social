@@ -9,14 +9,14 @@ import pytest
 from sqlalchemy import event, func, select
 from sqlalchemy.exc import IntegrityError
 
-from jorgex_social.access.tokens import create_token
-from jorgex_social.account import kill_switch, scope
-from jorgex_social.account.connection import ConnectionTask
-from jorgex_social.account.models import AuditEntry, ChannelIncident, Connection
-from jorgex_social.api import create_app
-from jorgex_social.clock import ManualClock
-from jorgex_social.instagram.client import InstagramClient
-from jorgex_social.instagram.errors import (
+from cadence.access.tokens import create_token
+from cadence.account import kill_switch, scope
+from cadence.account.connection import ConnectionTask
+from cadence.account.models import AuditEntry, ChannelIncident, Connection
+from cadence.api import create_app
+from cadence.clock import ManualClock
+from cadence.instagram.client import InstagramClient
+from cadence.instagram.errors import (
     AccountRestricted,
     AuthError,
     CredentialUnavailable,
@@ -25,13 +25,13 @@ from jorgex_social.instagram.errors import (
     Refused,
     Unavailable,
 )
-from jorgex_social.instagram.fake import ACCOUNT_ID, FakeInstagram
-from jorgex_social.instagram.types import Comment, ContainerKind, ContainerRequest
-from jorgex_social.logs import JsonFormatter
-from jorgex_social.replies.intake import KNOWN_BATCH, Intake
-from jorgex_social.replies.models import Conversation, Delivery, Event, Rule, Source
-from jorgex_social.replies.rules import first_match, matches, opt_out_form, rule_warnings
-from jorgex_social.replies.task import ReplyTask, stalled
+from cadence.instagram.fake import ACCOUNT_ID, FakeInstagram
+from cadence.instagram.types import Comment, ContainerKind, ContainerRequest
+from cadence.logs import JsonFormatter
+from cadence.replies.intake import KNOWN_BATCH, Intake
+from cadence.replies.models import Conversation, Delivery, Event, Rule, Source
+from cadence.replies.rules import first_match, matches, opt_out_form, rule_warnings
+from cadence.replies.task import ReplyTask, stalled
 
 START = datetime(2026, 10, 29, 12, tzinfo=UTC)
 PERSON = "17900000000000042"

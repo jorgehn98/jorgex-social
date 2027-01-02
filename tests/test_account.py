@@ -7,11 +7,11 @@ import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 
-from jorgex_social.access.models import ApiToken
-from jorgex_social.access.tokens import create_token
-from jorgex_social.account import appearance, crypto, scope
-from jorgex_social.account.connection import ConnectionTask, connect
-from jorgex_social.account.credential import (
+from cadence.access.models import ApiToken
+from cadence.access.tokens import create_token
+from cadence.account import appearance, crypto, scope
+from cadence.account.connection import ConnectionTask, connect
+from cadence.account.credential import (
     NotConnected,
     StoredCredential,
     credential_context,
@@ -19,16 +19,16 @@ from jorgex_social.account.credential import (
     seal,
     unseal,
 )
-from jorgex_social.account.models import AuditEntry, ChannelIncident, Connection
-from jorgex_social.api import create_app
-from jorgex_social.clock import ManualClock
-from jorgex_social.config import Settings
-from jorgex_social.instagram import make_instagram
-from jorgex_social.instagram.client import InstagramClient
-from jorgex_social.instagram.errors import AuthError, CredentialUnavailable, Unavailable
-from jorgex_social.instagram.fake import ACCOUNT_ID, FakeInstagram
-from jorgex_social.instagram.types import ContainerKind, ContainerRequest
-from jorgex_social.publishing.models import Post
+from cadence.account.models import AuditEntry, ChannelIncident, Connection
+from cadence.api import create_app
+from cadence.clock import ManualClock
+from cadence.config import Settings
+from cadence.instagram import make_instagram
+from cadence.instagram.client import InstagramClient
+from cadence.instagram.errors import AuthError, CredentialUnavailable, Unavailable
+from cadence.instagram.fake import ACCOUNT_ID, FakeInstagram
+from cadence.instagram.types import ContainerKind, ContainerRequest
+from cadence.publishing.models import Post
 
 START = datetime(2026, 10, 29, 12, tzinfo=UTC)
 PASTED = "pasted-token-not-real"
@@ -197,7 +197,7 @@ def test_credential_is_stored_only_encrypted_and_never_shown(
         capsys.readouterr().out,
     ]
     on_disk = b"".join(
-        path.read_bytes() for path in settings.database_path.parent.glob("jorgex_social.db*")
+        path.read_bytes() for path in settings.database_path.parent.glob("cadence.db*")
     )
 
     for secret in (PASTED, RENEWED):
@@ -907,15 +907,15 @@ def test_denied_and_failed_requests_are_audited(app, client, headers):
 
 
 def test_unauthenticated_writes_are_logged_not_audited(client, headers, caplog):
-    caplog.set_level(logging.INFO, logger="jorgex_social.account.audit")
+    caplog.set_level(logging.INFO, logger="cadence.account.audit")
 
     client.put("/v1/account/kill-switch", json={"enabled": True})
-    client.put("/v1/account/kill-switch", headers={"Authorization": "Bearer jxs_made_up"})
+    client.put("/v1/account/kill-switch", headers={"Authorization": "Bearer cad_made_up"})
     client.delete("/v1/account/kill-switch")  # 405
 
     assert audit(client, headers) == []
     assert "PUT /v1/account/kill-switch" in caplog.text
-    assert "jxs_made_up" not in caplog.text
+    assert "cad_made_up" not in caplog.text
 
 
 def test_write_flood_with_made_up_tokens_does_not_wait_for_the_write_lock(client, sessions):
@@ -923,7 +923,7 @@ def test_write_flood_with_made_up_tokens_does_not_wait_for_the_write_lock(client
         writer.execute(select(AuditEntry.id)).all()
         statuses = {
             client.post(
-                "/v1/posts", json={}, headers={"Authorization": f"Bearer jxs_fake{i}"}
+                "/v1/posts", json={}, headers={"Authorization": f"Bearer cad_fake{i}"}
             ).status_code
             for i in range(20)
         }
@@ -960,7 +960,7 @@ def test_appearance_needs_account_write_to_change_and_read_to_see(app, client, h
 
     assert client.get("/v1/appearance").status_code == 401
     assert client.get("/v1/appearance", headers=other).status_code == 403
-    assert client.get("/v1/appearance", headers=reader).json()["name"] == "Social"
+    assert client.get("/v1/appearance", headers=reader).json()["name"] == "Cadence"
     assert put_appearance(client, reader, name="Acme").status_code == 403
     assert put_appearance(client, headers, name="Acme").status_code == 200
     assert client.get("/v1/appearance", headers=reader).json()["name"] == "Acme"
@@ -1024,7 +1024,7 @@ def test_no_token_can_write_css(app, client, clock, headers, css):
     assert detail["code"] == "invalid_appearance"
     assert "only be edited by the operator, in Settings" in detail["message"]
     stored = client.get("/v1/appearance", headers=headers).json()
-    assert (stored["css"], stored["name"]) == ("kept {}", "Social")
+    assert (stored["css"], stored["name"]) == ("kept {}", "Cadence")
 
 
 def test_css_is_refused_after_the_permission_check(app, client):
@@ -1063,11 +1063,11 @@ def test_appearance_refusals_share_one_shape_and_change_nothing(client, headers,
     assert detail["code"] == "invalid_appearance"
     assert message in detail["message"]
     stored = client.get("/v1/appearance", headers=headers).json()
-    assert (stored["name"], stored["icon"]) == ("Social", None)
+    assert (stored["name"], stored["icon"]) == ("Cadence", None)
 
 
 def test_a_new_name_keeps_the_highlight_rule(client, headers):
-    put_appearance(client, headers, name="JorgeX Social", name_highlight="X")
+    put_appearance(client, headers, name="AcmeX Social", name_highlight="X")
 
     refused = put_appearance(client, headers, name="Acme")
     assert refused.status_code == 422
@@ -1092,7 +1092,7 @@ def test_appearance_reset_clears_the_rest_and_keeps_the_css(app, client, clock, 
     assert put_appearance(client, headers, reset=True).status_code == 200
 
     stored = client.get("/v1/appearance", headers=headers).json()
-    assert (stored["name"], stored["name_highlight"], stored["icon"]) == ("Social", "", None)
+    assert (stored["name"], stored["name_highlight"], stored["icon"]) == ("Cadence", "", None)
     assert stored["css"] == "kept {}"
 
 
@@ -1113,5 +1113,5 @@ def test_going_back_to_a_default_answers_the_default(client, headers):
 
     # One at a time: each removes a row, and the same request reads it back for its answer. A later
     # read of a row not yet loaded would flush the removal and hide the bug.
-    assert put_appearance(client, headers, name="Social").json()["name"] == "Social"
+    assert put_appearance(client, headers, name="Cadence").json()["name"] == "Cadence"
     assert put_appearance(client, headers, clear_icon=True).json()["icon"] is None

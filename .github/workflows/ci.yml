@@ -51,9 +51,9 @@ jobs:
       # Dockerfile nor compose.yaml can rot.
       - run: cp .env.example .env
       - run: docker compose build --pull
-      # Both services have a healthcheck; the worker's is `jorgex-social worker-health`.
+      # Both services have a healthcheck; the worker's is `cadence worker-health`.
       - run: docker compose up -d --wait --wait-timeout 180
-      - run: docker compose exec worker jorgex-social worker-health
+      - run: docker compose exec worker cadence worker-health
       - run: curl -fsS http://127.0.0.1:8000/health
       # Stop it only once it is running its loop: a SIGTERM during start-up simply ends the
       # process (nothing to finish yet), which would not exercise the graceful shutdown.
@@ -63,15 +63,15 @@ jobs:
           docker compose logs worker | grep -q "worker stopped"
       # "Rolling back" in INSTALL.md, one revision down, and an upgrade back up.
       - run: |
-          revisions=$(git ls-tree --name-only HEAD src/jorgex_social/migrations/versions/ | xargs -n1 basename | cut -d_ -f1)
+          revisions=$(git ls-tree --name-only HEAD src/cadence/migrations/versions/ | xargs -n1 basename | cut -d_ -f1)
           newest=$(echo "$revisions" | tail -n 1)
           earlier=$(echo "$revisions" | tail -n 2 | head -n 1)
           revision() {
-            docker compose run --rm api python -c "import sqlite3; print(sqlite3.connect('/data/jorgex-social.db').execute('SELECT version_num FROM alembic_version').fetchone()[0])"
+            docker compose run --rm api python -c "import sqlite3; print(sqlite3.connect('/data/cadence.db').execute('SELECT version_num FROM alembic_version').fetchone()[0])"
           }
           timeout 120 docker compose stop
-          test "$(docker compose run --rm api python -c "import sqlite3; print(sqlite3.connect('/data/jorgex-social.db').execute('SELECT id, status FROM posts WHERE status IN (\'publishing\', \'outcome_unknown\')').fetchall())")" = "[]"
-          docker compose run --rm api jorgex-social downgrade "$earlier"
+          test "$(docker compose run --rm api python -c "import sqlite3; print(sqlite3.connect('/data/cadence.db').execute('SELECT id, status FROM posts WHERE status IN (\'publishing\', \'outcome_unknown\')').fetchall())")" = "[]"
+          docker compose run --rm api cadence downgrade "$earlier"
           test "$(revision)" = "$earlier"
           docker compose up -d --build --wait --wait-timeout 180
           test "$(revision)" = "$newest"
@@ -80,30 +80,30 @@ jobs:
       # acts by itself.
       - run: |
           query() {
-            docker compose exec -T api python -c "import sqlite3, sys; print(*sqlite3.connect('/data/jorgex-social.db').execute(sys.argv[1]).fetchone())" "$1"
+            docker compose exec -T api python -c "import sqlite3, sys; print(*sqlite3.connect('/data/cadence.db').execute(sys.argv[1]).fetchone())" "$1"
           }
           json() { python3 -c "import json, sys; print(json.load(sys.stdin)[sys.argv[1]])" "$1"; }
           # A draft with a file, and a token to revoke after restoring, before the services start.
-          echo placeholder | docker compose exec -T api jorgex-social connect-instagram
-          token=$(docker compose exec -T api jorgex-social create-token --name ci --account simulated_account --grant posts=write | json token)
+          echo placeholder | docker compose exec -T api cadence connect-instagram
+          token=$(docker compose exec -T api cadence create-token --name ci --account simulated_account --grant posts=write | json token)
           media=$(printf '\xff\xd8\xff\xe0 a draft' | curl -fsS --data-binary @- -H 'Content-Type: image/jpeg' -H "Authorization: Bearer $token" http://127.0.0.1:8000/v1/media | json id)
           curl -fsS -H 'Content-Type: application/json' -H "Authorization: Bearer $token" -d "{\"type\": \"image\", \"items\": [\"$media\"]}" http://127.0.0.1:8000/v1/posts
-          install -d -m 700 ~/jorgex-social-backups
-          docker compose exec api python -c "import sqlite3; sqlite3.connect('/data/jorgex-social.db').backup(sqlite3.connect('/data/backup.db'))"
-          docker compose cp api:/data/backup.db ~/jorgex-social-backups/jorgex-social-$(date +%F-%H%M%S).db
-          chmod 600 ~/jorgex-social-backups/*.db
+          install -d -m 700 ~/cadence-backups
+          docker compose exec api python -c "import sqlite3; sqlite3.connect('/data/cadence.db').backup(sqlite3.connect('/data/backup.db'))"
+          docker compose cp api:/data/backup.db ~/cadence-backups/cadence-$(date +%F-%H%M%S).db
+          chmod 600 ~/cadence-backups/*.db
           docker compose exec api rm /data/backup.db
-          docker compose exec -T api tar -C /data -cf - media > ~/jorgex-social-backups/media-$(date +%F-%H%M%S).tar
-          printf 'only for this job\n' | docker compose exec -T api jorgex-social create-operator
+          docker compose exec -T api tar -C /data -cf - media > ~/cadence-backups/media-$(date +%F-%H%M%S).tar
+          printf 'only for this job\n' | docker compose exec -T api cadence create-operator
           test "$(query 'SELECT count(*) FROM operator')" = 1
           test "$(query 'SELECT max(kill_switch) FROM connections')" = 0
           timeout 120 docker compose stop
           docker compose run --rm -T api rm -r /data/media
-          docker compose run --rm -T api tar -C /data -xf - < "$(ls ~/jorgex-social-backups/*.tar)"
-          report=~/jorgex-social-backups/restore-report.json
-          docker compose run --rm -T api jorgex-social restore < "$(ls ~/jorgex-social-backups/*.db)" > "$report"
+          docker compose run --rm -T api tar -C /data -xf - < "$(ls ~/cadence-backups/*.tar)"
+          report=~/cadence-backups/restore-report.json
+          docker compose run --rm -T api cadence restore < "$(ls ~/cadence-backups/*.db)" > "$report"
           test "$(json missing_media < "$report")" = "[]"
-          docker compose run --rm -T api jorgex-social revoke-token --name ci
+          docker compose run --rm -T api cadence revoke-token --name ci
           docker compose up -d --wait --wait-timeout 180
           test "$(query 'SELECT count(*) FROM operator')" = 0
           test "$(query 'SELECT min(kill_switch) FROM connections')" = 1
