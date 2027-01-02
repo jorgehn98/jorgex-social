@@ -703,6 +703,50 @@ def test_drafts_and_cancelled_posts_are_listed_last_and_folded(app, client, cloc
     assert published < folded < page.index("A draft in progress") < page.index("Called off")
 
 
+def test_followers_are_charted_on_the_day_they_were_read(app, client, clock, enrolled, connected):
+    def read(day, hour=0):
+        return datetime(2026, 10, day, hour, tzinfo=UTC)
+
+    rows = [
+        # The first sweep: one reading, stored with every day it fills in.
+        (20, read(25), 1201),
+        (21, read(25), 1201),
+        (23, read(26), 1301),
+        (24, read(27), 1501),
+        # Its metrics failed until after the next day's had been stored.
+        (22, read(26, 9), 1401),
+    ]
+    with app.state.sessionmaker() as session, session.begin():
+        account = scope.current_account(session, app.state.network)
+        for day, taken_at, followers in rows:
+            session.add(
+                AccountSnapshot(
+                    account_id=account.id,
+                    period_start=read(day),
+                    period_end=read(day + 1),
+                    taken_at=taken_at,
+                    followers=followers,
+                    metrics={"reach": 300},
+                )
+            )
+    log_in(client, clock)
+
+    page = client.get(f"{connected}/stats").text
+
+    chart = page[page.index("chart--secondary") :]
+    chart = chart[: chart.index("</svg>")]
+    assert re.findall("<title>(.*?)</title>", chart) == [
+        "2026-10-25: 1,201",
+        "2026-10-26: 1,301",
+        "2026-10-26: 1,401",
+        "2026-10-27: 1,501",
+    ]
+    table = page[page.index("Per day</h3>") :]
+    assert "2026-10-20" in table
+    for count in ("1,201", "1,301", "1,401", "1,501"):
+        assert count not in table
+
+
 def test_missing_post_and_media_are_not_found(client, clock, enrolled, connected):
     log_in(client, clock)
 

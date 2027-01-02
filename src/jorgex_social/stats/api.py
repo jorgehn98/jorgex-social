@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import AwareDatetime, BaseModel
+from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import func, select
 
 from jorgex_social.access.deps import AccountIdDep, SessionDep, require
@@ -20,7 +20,9 @@ class AccountSnapshotOut(BaseModel):
     period_start: datetime
     period_end: datetime
     taken_at: datetime
-    followers: int | None
+    followers: int | None = Field(
+        description="The follower count when it was read, at taken_at: not the count of the period."
+    )
     metrics: dict[str, Any]
 
 
@@ -50,7 +52,8 @@ def account_history(
     until: AwareDatetime | None = None,
     limit: Limit = 90,
 ):
-    """Account metrics per closed day, newest first."""
+    """Account metrics per closed day, newest first. `followers` is the count at `taken_at`, not on
+    that day: days stored by the same sweep repeat one reading."""
     query = select(AccountSnapshot).where(AccountSnapshot.account_id == account)
     if since:
         query = query.where(AccountSnapshot.period_start >= since)

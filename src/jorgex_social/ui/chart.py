@@ -49,7 +49,7 @@ def line_chart(
             f'<text class="chart-axis" x="{LEFT - 8}" y="{y(tick) + 4:.1f}" '
             f'text-anchor="end">{_label(tick)}</text>'
         )
-    # First and last day under the axis; the table below the chart has every day.
+    # First and last day under the axis; each point's tooltip has its own.
     for i in {0, len(points) - 1}:
         anchor = "start" if i == 0 else "end"
         parts.append(

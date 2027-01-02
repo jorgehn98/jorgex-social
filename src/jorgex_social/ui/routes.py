@@ -641,6 +641,9 @@ def media_file(media_id: str, request: Request, session: ReadSessionDep, account
 def stats(request: Request, session: ReadSessionDep, account: AccountPage):
     history = account_history(session, account.id, limit=90)
     oldest_first = list(reversed(history))
+    # The count is the one when it was read, not the day's: one sweep stores the same reading with
+    # every day it fills in, and a day whose metrics came late carries a newer one.
+    follower_readings = sorted({s.taken_at: s.followers for s in history}.items())
     return render_account_page(
         request,
         account,
@@ -651,11 +654,7 @@ def stats(request: Request, session: ReadSessionDep, account: AccountPage):
             title="Reach per day",
             series="primary",
         ),
-        followers_chart=line_chart(
-            [(s.period_start, s.followers) for s in oldest_first],
-            title="Followers",
-            series="secondary",
-        ),
+        followers_chart=line_chart(follower_readings, title="Followers", series="secondary"),
         media=latest_per_media(session, account.id, limit=100),
     )
 
