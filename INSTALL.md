@@ -951,26 +951,32 @@ that directory, because Compose names the data volume after it.
    docker compose stop
    ```
 
-2. Rename the settings in `.env`, get the new version, and rename the database in the volume:
+2. Get the new version, rename the settings in `.env`, and rename the database in the volume. It is
+   one command, so that nothing else runs after a step that fails:
 
    ```sh
-   sed -i 's/JORGEX_SOCIAL_/CADENCE_/' .env
-   git pull
-   docker compose build
-   docker compose run --rm api sh -c 'for f in /data/jorgex-social.db*; do mv "$f" "/data/cadence.db${f#/data/jorgex-social.db}"; done'
+   git pull && docker compose build &&
+   sed -i 's/JORGEX_SOCIAL_/CADENCE_/' .env &&
+   docker compose run --rm api sh -c '
+     if ls /data/cadence.db* >/dev/null 2>&1; then echo "there is a cadence.db already: nothing moved" >&2; exit 1; fi
+     for f in /data/jorgex-social.db*; do mv "$f" "/data/cadence.db${f#/data/jorgex-social.db}" || exit 1; done'
    ```
 
-3. Start it. `/health` must say the mode you had:
+   If it says that there is a `cadence.db` already, Cadence has started before the database was
+   renamed and made an empty one. Do not delete or move anything until you know which of the two
+   holds your data: the other one is the empty one, with its `-wal` and `-shm` files.
+3. Start it, and check that it has your data. `/health` must say the mode you had, and the second
+   command must list the tokens you had:
 
    ```sh
-   docker compose up -d
+   docker compose up -d --wait
    curl http://127.0.0.1:8000/health
+   docker compose exec api cadence list-tokens
    ```
 
 Posts, rules, API tokens and OAuth grants stay as they were, and tokens that start with `jxs_` keep
 working. You sign in to the web interface again. Scripts that run `jorgex-social` and the local MCP
-server's entry need the new names: `cadence`, `cadence-mcp`, `CADENCE_URL` and `CADENCE_TOKEN`. To go
-back to a version from before the change, also undo step 2.
+server's entry need the new names: `cadence`, `cadence-mcp`, `CADENCE_URL` and `CADENCE_TOKEN`.
 
 ## Rolling back
 
@@ -999,7 +1005,9 @@ in the same revision there is no such sign, so do this in any case.
    git ls-tree --name-only <earlier> src/cadence/migrations/versions/
    ```
 
-   It is the number the last file starts with, for example `0019`. `0014` is the earliest you can go
+   If it prints nothing, that version is from before the project was called Cadence: look in
+   `src/jorgex_social/migrations/versions/` instead. It is the number the last file starts with, for
+   example `0019`. `0014` is the earliest you can go
    back to: before it, the database does not hold all of who opted out and which comments were
    answered.
 2. Back up the database, as in [Backups](#backups). If `api` does not stay up, use
@@ -1033,7 +1041,17 @@ in the same revision there is no such sign, so do this in any case.
    first, in the same volume, so it needs free space for a few times the size of the database. If
    anything refuses or fails there, it says why and the database stays as it was;
    `docker compose up -d` starts the newer version again.
-6. Change version and start:
+6. Only if the earlier version is from before the project was called Cadence, give the database and
+   the settings their old names back, still with the newer version in place:
+
+   ```sh
+   docker compose run --rm api sh -c '
+     if ls /data/jorgex-social.db* >/dev/null 2>&1; then echo "there is a jorgex-social.db already: nothing moved" >&2; exit 1; fi
+     for f in /data/cadence.db*; do mv "$f" "/data/jorgex-social.db${f#/data/cadence.db}" || exit 1; done' &&
+   sed -i 's/CADENCE_/JORGEX_SOCIAL_/' .env
+   ```
+
+7. Change version and start:
 
    ```sh
    git checkout <earlier>

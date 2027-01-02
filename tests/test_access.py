@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
-from cadence.access import deps
+from cadence.access import deps, tokens
 from cadence.access.deps import require
 from cadence.access.models import ApiToken
 from cadence.access.tokens import Group, Level, TokenError, create_token
@@ -39,6 +39,15 @@ def test_secret_is_not_stored(app):
         token = session.scalar(select(ApiToken))
     assert secret not in (token.hash, token.prefix)
     assert secret.startswith(token.prefix)
+
+
+def test_a_token_from_before_the_rename_still_works(app, client, monkeypatch):
+    monkeypatch.setattr(tokens, "TOKEN_PREFIX", "jxs_")
+    secret = make_token(app)
+    monkeypatch.undo()
+
+    assert secret.startswith("jxs_")
+    assert client.get("/v1/token", headers=auth(secret)).status_code == 200
 
 
 def test_ungranted_groups_are_denied(app, client):
