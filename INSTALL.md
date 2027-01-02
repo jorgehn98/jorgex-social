@@ -67,10 +67,10 @@ and messages for 30 minutes, or five times the longer of `JORGEX_SOCIAL_REPLY_PO
 `JORGEX_SOCIAL_WORKER_INTERVAL_SECONDS` if that is longer: a hung worker, or polls that keep
 failing. Docker marks the container `unhealthy` after three failures in a row, a minute apart, and
 does not restart it for that, so point your container monitoring at it. While a post is being
-published the worker counts as busy, not hung, since publishing holds every account's polls. A long
-rate limit from Meta, or a credential that no longer works, stops the polls too and fails it as
-well; the message shows the account's status and when its connection was last checked, which happens
-every hour.
+published the worker counts as busy, not hung, since publishing holds every account's polls; only
+accounts already marked `revoked`, `expired` or `unreadable` still fail it then. A long rate limit
+from Meta, or a credential that no longer works, stops the polls too and fails it as well; the
+message shows the account's status and when its connection was last checked, normally every hour.
 So does a missing permission: Instagram refuses with code 10 or 200 to 299, and the poll reads no
 comments or no conversation at all. If the status is `ok` and the connection was checked recently, see
 in the worker's log what was refused before you connect the account again with a token that has all

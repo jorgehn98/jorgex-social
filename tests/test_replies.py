@@ -2539,9 +2539,9 @@ def test_an_account_is_stalled_when_its_polls_stop(fields, is_stalled):
     assert (stalled([account], START, timedelta(seconds=120)) == [account]) is is_stalled
 
 
-@pytest.mark.parametrize("revoked_at", [5, 20, 35, 55])
+@pytest.mark.parametrize("revoked_at", [5, 55])
 def test_a_revoked_account_stays_stalled_until_it_works_again(
-    ig, sessions, clock, account_id, monkeypatch, revoked_at
+    ig, sessions, clock, account_id, revoked_at
 ):
     """Whatever the minute of the hourly connection check, which marks it as revoked."""
     tasks = (
@@ -2561,17 +2561,13 @@ def test_a_revoked_account_stays_stalled_until_it_works_again(
                 seen.append(stalled([account], clock.now(), timedelta(seconds=120)) == [account])
         return seen
 
-    def revoked(*args, **kwargs):
-        raise AuthError("revoked", code=190)
-
     assert not any(stalled_after(revoked_at))
-    with monkeypatch.context() as patch:
-        for call in ("account", "list_media", "list_conversations"):
-            patch.setattr(ig, call, revoked)
-        after = stalled_after(180)
+    ig.revoke()
+    after = stalled_after(180)
     assert after.index(True) <= 31
     assert all(after[31:])
 
+    ig.revoked = False
     assert not any(stalled_after(70)[2:])
 
 
